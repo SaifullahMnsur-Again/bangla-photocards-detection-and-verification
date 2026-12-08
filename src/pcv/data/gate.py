@@ -3,11 +3,7 @@
 Primary source: ``photocard-or-not-dataset``
     <root>/news_photocard/*.jpg   -> label 1
     <root>/non_photocard/*.jpg    -> label 0
-    No predefined split. File names reveal where an image came from ("family"):
-      batch_*_image_*_<outlet>_*            -> v1-outlets   (also in classification-detection-dataset-v1)
-      facebook-phase-1_(is|not)_photocard_* -> facebook-phase-1
-      facebook_phase_2_(is|not)_photocard_* -> facebook-phase-2
-      anything else                         -> other
+    No predefined split; the folder is the only label used.
 
 Cleaning (reported, never silent)
     * exact duplicates (md5) collapse to one sample
@@ -15,16 +11,15 @@ Cleaning (reported, never silent)
       (drop | positive | negative); the list is written for manual review
 
 Split
-    * seeded split stratified by (label, family), 70/15/15 by default (exact split saved for reproducibility)
+    * seeded split stratified by label, 70/15/15 by default (exact split saved for reproducibility)
 
 Optional extras (off by default): v1 inner-photo crops as hard negatives, external folders.
-Every sample keeps ``origin`` (label/family) and ``source`` (outlet/account) for per-group analysis.
+``origin`` = class name (photocard / non_photocard), or the extra's name for optional extras.
 """
 from __future__ import annotations
 
 import glob
 import hashlib
-import re
 from pathlib import Path
 
 import numpy as np
@@ -33,23 +28,11 @@ import pandas as pd
 from ..paths import INPUT_DIR, REPO_ROOT, find_input
 from .photocards import CLS, IMG_EXTS
 
-COLUMNS = ["path", "label", "split", "origin", "family", "source", "group", "x1", "y1", "x2", "y2"]
+COLUMNS = ["path", "label", "split", "origin", "group", "x1", "y1", "x2", "y2"]
 SPLITS = ("train", "val", "test")
 
 
 # ---------------------------------------------------------------- helpers
-def family_of(name: str) -> tuple[str, str]:
-    """File name -> (family, account/outlet)."""
-    s = Path(name).stem
-    m = re.match(r"batch_\d+_image_\d+_([^_]+)_", s)
-    if m:
-        return "v1-outlets", m.group(1)
-    m = re.match(r"facebook[-_]phase[-_](\d+)_(?:is|not)_photocard_\d+_(.+?)_\d+_\d+$", s)
-    if m:
-        return f"facebook-phase-{m.group(1)}", m.group(2)
-    return "other", "unknown"
-
-
 def _md5(path: Path) -> str:
     h = hashlib.md5()
     with open(path, "rb") as f:
@@ -126,8 +109,7 @@ def scan_photocard_or_not(root: Path, dcfg: dict, log=print, cache_dir: Path | N
     for d, label in class_dirs.items():
         for f in sorted((root / d).rglob("*")):
             if f.is_file() and f.suffix.lower() in IMG_EXTS:
-                fam, acc = family_of(f.name)
-                rows.append(dict(path=str(f), name=f.name, label=int(label), family=fam, source=acc))
+                rows.append(dict(path=str(f), name=f.name, folder=d, label=int(label)))
     df = pd.DataFrame(rows)
     rep = {"root": str(root), "n_files": int(len(df)), "files_per_class": df.label.value_counts().to_dict()}
 
@@ -156,11 +138,11 @@ def scan_photocard_or_not(root: Path, dcfg: dict, log=print, cache_dir: Path | N
 
 
 def assign_splits(df: pd.DataFrame, ratios, seed: int) -> pd.DataFrame:
-    """Seeded train/val/test split, stratified by (label, family)."""
+    """Seeded train/val/test split, stratified by label."""
     df = df.copy()
     df["split"] = None
     rng = np.random.default_rng(seed)
-    for _, g in df.groupby(["label", "family"], sort=True):
+    for _, g in df.groupby("label", sort=True):
         idx = g.sort_values("name").index.to_numpy()
         idx = idx[rng.permutation(len(idx))]
         n = len(idx)
@@ -182,7 +164,7 @@ def build_gate_index(dcfg: dict, po_root: Path, seed: int = 42, logger=None,
     log = logger.info if logger else print
     df, conflicts, rep = scan_photocard_or_not(po_root, dcfg, log, cache_dir)
     df = assign_splits(df, tuple(dcfg.get("split_ratios", (0.7, 0.15, 0.15))), seed)
-    df["origin"] = np.where(df.label == 1, "photocard/", "non_photocard/") + df.family
+    df["origin"] = np.where(df.label == 1, "photocard", "non_photocard")
     for c in ("x1", "y1", "x2", "y2"):
         df[c] = -1
     recs = [df[COLUMNS]]
@@ -201,8 +183,8 @@ def build_gate_index(dcfg: dict, po_root: Path, seed: int = 42, logger=None,
                 for b in cands:
                     x1, y1, x2, y2 = b.to_xyxy(r.width, r.height, pad=-0.02)
                     if min(x2 - x1, y2 - y1) >= ip.get("min_side_px", 96):
-                        out.append(dict(path=r.path, label=0, split=r.split, origin="non_photocard/v1-inner-photo",
-                                        family="v1-inner-photo", source=r.source, group=f"inner:{r.image_id}",
+                        out.append(dict(path=r.path, label=0, split=r.split, origin="non_photocard (extra: v1 inner photo)",
+                                        group=f"inner:{r.image_id}",
                                         x1=x1, y1=y1, x2=x2, y2=y2))
             recs.append(pd.DataFrame(out, columns=COLUMNS))
             log(f"[gate] extra v1 inner-photo negatives: {len(out)}")
@@ -219,17 +201,16 @@ def build_gate_index(dcfg: dict, po_root: Path, seed: int = 42, logger=None,
             files = [files[i] for i in sorted(rng.choice(len(files), size=mx, replace=False))]
         ratios = tuple(ext.get("split_ratios", (0.7, 0.15, 0.15)))
         lab = int(ext.get("label", 0))
-        fam = f"external-{ext['name']}"
         recs.append(pd.DataFrame([dict(path=str(f), label=lab, split=_hash_split(str(f), seed, ratios),
-                                       origin=("photocard/" if lab else "non_photocard/") + fam, family=fam,
-                                       source=ext["name"], group=str(f), x1=-1, y1=-1, x2=-1, y2=-1)
+                                       origin=f"{'photocard' if lab else 'non_photocard'} (extra: {ext['name']})",
+                                       group=str(f), x1=-1, y1=-1, x2=-1, y2=-1)
                                   for f in files], columns=COLUMNS))
         log(f"[gate] external '{ext['name']}': {len(files)} images (label {lab})")
 
     g = pd.concat(recs, ignore_index=True)
     frac = dcfg.get("debug_fraction")
     if frac and frac < 1:
-        # sample within every (split, origin) cell so small groups survive the debug subset
+        # sample within every (split, origin) cell so the class balance is kept
         g = pd.concat([x.sample(n=max(1, int(round(frac * len(x)))), random_state=seed)
                        for _, x in g.groupby(["split", "origin"], sort=True)])
         log(f"[gate] DEBUG subset: data.debug_fraction={frac} -> {len(g)} samples (remove it for the full run)")

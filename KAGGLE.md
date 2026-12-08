@@ -79,7 +79,7 @@ Finished models are restored and skipped.
 
 ## What to send back for the verdict
 - `research/phase1_gate/tables/edge_leaderboard.md`, `server_leaderboard.md`
-- `research/phase1_gate/tables/*_test_accuracy_per_origin.csv`
+- `research/phase1_gate/tables/*_test_accuracy_per_class.csv`
 - `research/phase1_gate/tables/*_auto_selection.json`
 - any `FAILED` lines / `error.json`
 

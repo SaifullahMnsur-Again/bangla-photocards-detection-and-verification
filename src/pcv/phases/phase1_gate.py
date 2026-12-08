@@ -102,15 +102,11 @@ def prepare(cfg: Cfg) -> Phase1:
     gdf.to_csv(out / "gate_index.csv", index=False)
     journal.json(rep, "gate_dataset_report", "dataset")
     if len(conflicts):
-        journal.table(conflicts[["name", "label", "family", "source", "group"]], "label_conflicts", "dataset")
-    splits = gdf.assign(file=gdf.path.map(lambda p: Path(p).name))[["file", "label", "split", "origin", "source"]]
+        journal.table(conflicts[["name", "folder", "label", "group"]], "label_conflicts", "dataset")
+    splits = gdf.assign(file=gdf.path.map(lambda p: Path(p).name))[["file", "label", "split", "origin"]]
     journal.table(splits, "gate_splits", "dataset")  # exact split, for reproducibility
     comp = gate_summary(gdf)
     journal.table(comp.reset_index(), "gate_composition", "dataset")
-    fam = gdf.groupby(["family", "label"]).size().unstack(fill_value=0).rename(columns={0: "non_photocard", 1: "photocard"})
-    journal.table(fam.reset_index(), "gate_family_x_label", "dataset")
-    src = gdf.groupby(["source", "label"]).size().unstack(fill_value=0).rename(columns={0: "non_photocard", 1: "photocard"})
-    journal.table(src.sort_values(list(src.columns), ascending=False).reset_index(), "gate_source_x_label", "dataset")
     logger.info("gate dataset composition:\n" + comp.to_string())
     P.plot_gate_composition(gdf, journal.path("dataset", "gate_composition"), show)
 
@@ -131,13 +127,8 @@ def prepare(cfg: Cfg) -> Phase1:
                  f"(policy: {rep['conflict_policy']}; listed in dataset/label_conflicts.csv); "
                  f"{rep['within_class_duplicates_removed']} within-class duplicates removed; {rep['n_clean']} clean images.\n\n"
                  f"Split: seeded (seed {cfg.get('seed', 42)}) train/val/test {list(dcfg.get('split_ratios', [0.7, 0.15, 0.15]))}, "
-                 "stratified by (label, family); exact assignment in dataset/gate_splits.csv.\n\n"
+                 "stratified by label; exact assignment in dataset/gate_splits.csv.\n\n"
                  f"Composition:\n\n{comp_txt}")
-    journal.note("Caveat: family imbalance",
-                 "Positives are dominated by the five v1 news outlets while negatives are dominated by "
-                 "facebook-phase-1 group posts, so a model could partly learn 'which collection' rather than "
-                 "'photocard or not'. Test accuracy is therefore reported per origin (label/family): the "
-                 "photocard/facebook-phase-* and non_photocard/v1-outlets cells are the informative ones.")
     cache = None
     if cfg.get_path("compute.gpu_pipeline", True) and device.type == "cuda":
         from ..data.gpu_loader import build_image_cache
@@ -271,7 +262,7 @@ def run_model(ctx: Phase1, tier: str, spec: dict, pos: str = "", device=None) ->
         rng = np.random.default_rng(0)
         pick = []
         for _, g in test_df.groupby("origin"):
-            pick += list(rng.choice(g.index, min(2, len(g)), replace=False))
+            pick += list(rng.choice(g.index, min(6, len(g)), replace=False))
         pick = pick[:12]
         tf = build_transforms(spec["img_size"], mean, std, train=False)
         imgs = [test_ds.load_pil(i) for i in pick]
@@ -489,8 +480,8 @@ def compare(ctx: Phase1, tier: str, show: bool = True) -> pd.DataFrame:
     P.plot_roc_pr(curves, fig / f"{tier}_roc_pr_test", f"{tier} gate — test ROC / PR, all candidates", show=show)
     ot = pd.DataFrame(origin_rows).T
     if not ot.empty:
-        J.table(ot.reset_index(names="model"), f"{tier}_test_accuracy_per_origin")
-        P.plot_group_heatmap(ot, fig / f"{tier}_per_origin_accuracy", f"{tier} gate — test accuracy per sample origin",
+        J.table(ot.reset_index(names="model"), f"{tier}_test_accuracy_per_class")
+        P.plot_group_heatmap(ot, fig / f"{tier}_per_class_accuracy", f"{tier} gate — test accuracy per class",
                              show=show)
 
     # McNemar: every model vs the suggested pick

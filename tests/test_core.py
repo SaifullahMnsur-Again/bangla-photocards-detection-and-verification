@@ -55,20 +55,11 @@ def test_mcnemar_identical():
     assert M.mcnemar(y, y, y)["p_value"] == 1.0
 
 
-def test_family_of():
-    from pcv.data.gate import family_of
-
-    assert family_of("batch_2_image_10_anwar-tv_anwartvnews2_42_42.jpg") == ("v1-outlets", "anwar-tv")
-    assert family_of("facebook-phase-1_not_photocard_1782_groups_1336_02037.jpg") == ("facebook-phase-1", "groups")
-    assert family_of("facebook_phase_2_is_photocard_0025_prothomaluu_011_00024.jpg") == ("facebook-phase-2", "prothomaluu")
-    assert family_of("x.jpg")[0] == "other"
-
-
 def test_assign_splits_stratifies():
     from pcv.data.gate import assign_splits
 
     df = pd.DataFrame({"name": [f"f{i}.jpg" for i in range(200)],
-                       "label": [i % 2 for i in range(200)], "family": ["a"] * 200})
+                       "label": [i % 2 for i in range(200)]})
     out = assign_splits(df, (0.7, 0.15, 0.15), seed=0)
     assert out.split.notna().all()
     assert out.groupby("split").label.mean().between(0.4, 0.6).all()
