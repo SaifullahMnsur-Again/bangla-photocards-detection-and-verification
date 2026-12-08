@@ -1,0 +1,16 @@
+# All preinstalled on Kaggle; needed locally for tests / smoke runs.
+torch>=2.1
+torchvision
+timm>=1.0
+numpy
+pandas
+scikit-learn
+scipy
+matplotlib
+pyyaml
+pillow
+tabulate
+pytest
+# optional (edge deployment numbers)
+onnx
+onnxruntime
