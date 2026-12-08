@@ -4,7 +4,7 @@
 phase_name: phase1_gate
 seed: 42
 device: auto          # auto | cpu
-num_workers: 4        # Kaggle gives 4 CPU cores
+num_workers: 4        # CPU DataLoader workers — only used when compute.gpu_pipeline is false
 force: false          # true = retrain even if outputs/<phase>/<tier>/<model>/metrics.json exists
 
 data:
@@ -29,6 +29,15 @@ data:
     external: []
     #  - {name: memes, path: "/kaggle/input/<dataset>", max_images: 1000, label: 0}
 
+compute:                        # squeeze the 2×T4 + 4 vCPU Kaggle box
+  gpu_pipeline: true            # decode every image ONCE (parallel, JPEG draft) into a RAM cache, copy to each GPU,
+                                # batch + augment on the GPU -> no CPU data-loading bottleneck. false = CPU DataLoader
+  cache_size: 320               # cached image side (px); >= largest model input (256)
+  strategy: parallel_models     # parallel_models: one model per GPU at the same time (fastest for a model sweep)
+                                # dataparallel: one model split over both GPUs | single: cuda:0 only
+  channels_last: true           # faster fp16 convolutions on tensor cores
+  eval_batch_mult: 2            # eval batches are this many times the train batch
+
 augment:
   rrc_scale: [0.6, 1.0]
   rrc_ratio: [0.7, 1.4]
@@ -49,7 +58,6 @@ train:
   monitor: roc_auc              # val metric for best-checkpoint + early stopping (ties -> lower val loss)
   patience: 6
   amp: true
-  multi_gpu: true               # DataParallel across the 2×T4
   grad_clip: 1.0
 
 eval:

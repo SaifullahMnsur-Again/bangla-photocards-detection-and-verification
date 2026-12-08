@@ -53,7 +53,20 @@ Debug results go to `*_debug` folders, so they never mix with the real run.
 
 1. Comment out the debug line in the config cell.
 2. **Save Version → Save & Run All (Commit)**. It runs in the background (12 h limit; expect
-   about 1.5–3 h for 8 edge + 7 server models).
+   well under 1.5 h for 8 edge + 7 server models).
+   To see progress bars in the saved log, add `"viz.progress": "text"` to the config cell first.
+
+### How the run uses the hardware (`compute:` in config.yaml)
+- Images are decoded **once** (all 4 CPUs in parallel, about 1–2 min), cached at 320 px
+  (about 1 GB) and copied to each GPU. Batching and augmentation then run on the GPU, so the
+  4 vCPUs no longer hold the GPUs back.
+- **Two models train at once, one per T4** (`strategy: parallel_models`). A queue hands the next
+  model to whichever GPU is free. Your output shows both models' progress interleaved; every
+  line carries the model name.
+- CPU/GPU speed measurements and ONNX export run **after** training, one model at a time, so
+  the latency numbers in the paper aren't disturbed by the parallel training.
+- Fallbacks: `strategy: dataparallel` (one model over both GPUs), `single`, or
+  `gpu_pipeline: false` (classic CPU DataLoader).
 3. Download: open the finished version → **Output** tab → `downloads/phase1_gate_results.zip`
    (all tables, figures, histories, metrics, predictions, logs) and, if you want the weights,
    `downloads/phase1_gate_models.zip`.

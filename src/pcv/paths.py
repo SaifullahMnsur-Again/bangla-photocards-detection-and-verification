@@ -5,6 +5,7 @@ Override any root with env vars: PCV_INPUT_DIR, PCV_WORKING_DIR.
 from __future__ import annotations
 
 import os
+import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -15,7 +16,9 @@ WORKING_DIR = Path(os.environ.get("PCV_WORKING_DIR") or ("/kaggle/working" if ON
 
 OUTPUT_DIR = WORKING_DIR / "outputs"      # heavy artefacts: checkpoints, per-run files
 RESEARCH_DIR = WORKING_DIR / "research"   # curated material for the journal paper
-CACHE_DIR = WORKING_DIR / ".cache"
+# big intermediate files (decoded image cache): kept OUT of /kaggle/working so they are not saved as output
+CACHE_DIR = Path(os.environ.get("PCV_CACHE_DIR") or
+                 (Path(tempfile.gettempdir()) / "pcv_cache" if ON_KAGGLE else WORKING_DIR / ".cache"))
 
 
 def find_input(marker: str | list[str], hint: str | None = None, max_depth: int = 6) -> Path:

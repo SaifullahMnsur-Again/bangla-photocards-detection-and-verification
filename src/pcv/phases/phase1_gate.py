@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import gc
 import shutil
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -27,7 +28,7 @@ from ..data.gate import (GateDataset, build_gate_index, build_transforms, gate_s
                          resolve_photocard_or_not)
 from ..data.photocards import load_index, resolve_root
 from ..eval import metrics as M
-from ..paths import OUTPUT_DIR, RESEARCH_DIR, ensure
+from ..paths import CACHE_DIR, OUTPUT_DIR, RESEARCH_DIR, ensure
 from ..report.journal import Journal
 from ..utils import get_device, get_logger, load_json, save_json, seed_everything
 from ..viz import plots as P
@@ -45,6 +46,19 @@ class Phase1:
     logger: object
     device: object
     results: dict = field(default_factory=dict)
+    cache: np.ndarray | None = None          # (N, S, S, 3) uint8 decoded images, aligned with gdf rows
+    _gpu_cache: dict = field(default_factory=dict)
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def cache_on(self, device):
+        """The image cache as a uint8 tensor on `device` (copied once per GPU)."""
+        import torch
+
+        with self._lock:
+            key = str(device)
+            if key not in self._gpu_cache:
+                self._gpu_cache[key] = torch.from_numpy(self.cache).to(device)
+            return self._gpu_cache[key]
 
 
 # ====================================================================== prepare
@@ -124,7 +138,16 @@ def prepare(cfg: Cfg) -> Phase1:
                  "facebook-phase-1 group posts, so a model could partly learn 'which collection' rather than "
                  "'photocard or not'. Test accuracy is therefore reported per origin (label/family): the "
                  "photocard/facebook-phase-* and non_photocard/v1-outlets cells are the informative ones.")
-    return Phase1(cfg, v1_index, gdf, out, journal, logger, device)
+    cache = None
+    if cfg.get_path("compute.gpu_pipeline", True) and device.type == "cuda":
+        from ..data.gpu_loader import build_image_cache
+
+        size = int(cfg.get_path("compute.cache_size", 320))
+        biggest = max(sp["img_size"] for t in TIERS for sp in tier_specs(cfg, t))
+        if biggest > size:
+            logger.warning(f"compute.cache_size {size} < largest model input {biggest}: those models get upsampled images")
+        cache = build_image_cache(gdf, size, CACHE_DIR, log=logger.info)
+    return Phase1(cfg, v1_index, gdf, out, journal, logger, device, cache=cache)
 
 
 # ====================================================================== training
@@ -152,17 +175,40 @@ def _operating_threshold(spec: dict, yv, pv) -> tuple[float, str]:
     return M.threshold_max_f1(yv, pv), "max_f1"
 
 
-def run_model(ctx: Phase1, tier: str, spec: dict, pos: str = "") -> dict:
+_MODEL_LOCK = threading.Lock()  # model creation (global RNG for head init + weight download) one at a time
+
+
+def _loaders(ctx: Phase1, spec: dict, device, mean, std):
+    """GPU-resident pipeline when enabled (default), else the classic CPU DataLoader."""
+    cfg = ctx.cfg
+    if ctx.cache is not None and device.type == "cuda":
+        from ..data.gpu_loader import make_gpu_loaders
+
+        return make_gpu_loaders(ctx.cache_on(device), ctx.gdf, spec["img_size"], mean, std, spec["batch_size"],
+                                cfg.get("augment"), seed=cfg.get("seed", 42),
+                                balanced=spec.get("balanced_sampler", False),
+                                channels_last=cfg.get_path("compute.channels_last", True),
+                                eval_batch_mult=cfg.get_path("compute.eval_batch_mult", 2))
+    return make_loaders(ctx.gdf, spec["img_size"], mean, std, spec["batch_size"], cfg.get("num_workers", 4),
+                        aug=cfg.get("augment"), balanced_sampler=spec.get("balanced_sampler", False),
+                        seed=cfg.get("seed", 42))
+
+
+def run_model(ctx: Phase1, tier: str, spec: dict, pos: str = "", device=None) -> dict:
+    """Train + evaluate + plot one candidate on `device`. Efficiency profiling is a separate,
+    sequential step (profile_run) so parallel training on the other GPU cannot distort latency."""
     import time
 
     import torch
 
-    from ..models.classifiers import create_classifier, export_onnx, norm_stats, profile_model
+    from ..models.classifiers import create_classifier, norm_stats
     from ..train.classifier import predict_proba, train_classifier
     from ..viz.gradcam import gradcam
     from ..viz.live import LiveCurves
+    from ..viz.style import PLOT_LOCK
 
     cfg, log = ctx.cfg, ctx.logger
+    device = device or ctx.device
     name = spec["name"]
     mdir = ensure(ctx.out / tier / name)
     rdir = ensure(ctx.journal.root / "models" / tier / name)
@@ -171,29 +217,30 @@ def run_model(ctx: Phase1, tier: str, spec: dict, pos: str = "") -> dict:
         log.info(f"[{tier}] {name}: cached — loading metrics (set force: true to retrain)")
         return load_json(mdir / "metrics.json")
 
-    seed_everything(cfg.get("seed", 42))
     t_start = time.perf_counter()
-    log.info(f"{'=' * 20} [{tier} {pos}] {name}  ({spec['timm']}, img {spec['img_size']}, "
-             f"batch {spec['batch_size']}) {'=' * 20}")
-    model = create_classifier(spec["timm"], 2, pretrained=spec.get("pretrained", True),
-                              drop_rate=spec.get("drop_rate", 0.2))
+    log.info(f"{'=' * 16} [{tier} {pos}] {name} on {device}  ({spec['timm']}, img {spec['img_size']}, "
+             f"batch {spec['batch_size']}) {'=' * 16}")
+    with _MODEL_LOCK:
+        torch.manual_seed(cfg.get("seed", 42))
+        model = create_classifier(spec["timm"], 2, pretrained=spec.get("pretrained", True),
+                                  drop_rate=spec.get("drop_rate", 0.2))
     mean, std = norm_stats(model)
-    loaders = make_loaders(ctx.gdf, spec["img_size"], mean, std, spec["batch_size"], cfg.get("num_workers", 4),
-                           aug=cfg.get("augment"), balanced_sampler=spec.get("balanced_sampler", False),
-                           seed=cfg.get("seed", 42))
+    loaders = _loaders(ctx, spec, device, mean, std)
     counts = ctx.gdf[ctx.gdf.split == "train"].label.value_counts().to_dict()
     tcfg = {**cfg.train, **{k: spec[k] for k in ("lr", "epochs", "weight_decay", "freeze_backbone_epochs",
                                                    "monitor", "patience") if k in spec}}
     tcfg.setdefault("progress", cfg.get_path("viz.progress", "auto"))
+    tcfg["channels_last"] = cfg.get_path("compute.channels_last", True)
+    tcfg["multi_gpu"] = "dataparallel" if cfg.get_path("compute.strategy") == "dataparallel" else None
     live = LiveCurves(f"{tier} {pos} · {name}", enabled=bool(cfg.get_path("viz.live_plot", True)))
-    hist = train_classifier(model, loaders, tcfg, mdir, ctx.device, log, class_counts=counts, name=name,
+    hist = train_classifier(model, loaders, tcfg, mdir, device, log, class_counts=counts, name=name,
                             on_epoch_end=live)
-    log.info(f"  training done in {(time.perf_counter() - t_start) / 60:.1f} min — evaluating, profiling, plotting ...")
+    log.info(f"  [{name}] training done in {(time.perf_counter() - t_start) / 60:.1f} min — evaluating, plotting ...")
     shutil.copy(mdir / "history.csv", rdir / "history.csv")
 
-    model = model.to(ctx.device)
-    yv, pv, _ = predict_proba(model, loaders["val"], ctx.device)
-    yt, pt, _ = predict_proba(model, loaders["test"], ctx.device)
+    model = model.to(device)
+    yv, pv, _ = predict_proba(model, loaders["val"], device)
+    yt, pt, _ = predict_proba(model, loaders["test"], device)
     thr, op = _operating_threshold(spec, yv, pv)
 
     val_op, test_op = M.binary_metrics(yv, pv, thr), M.binary_metrics(yt, pt, thr)
@@ -207,18 +254,19 @@ def run_model(ctx: Phase1, tier: str, spec: dict, pos: str = "") -> dict:
     preds["pred"] = (preds.prob >= thr).astype(int)
     preds.to_csv(mdir / "predictions.csv", index=False)
 
-    # ---- figures
+    # ---- figures (pyplot is not thread-safe -> one model draws at a time)
     title = f"{tier} · {name}"
-    P.plot_history(hist, rdir / "history", title, "history" in show_keys)
-    P.plot_confusions({"val": val_op, "test": test_op}, rdir / "confusion", f"{title} — confusion @ {op}",
-                      show="confusion" in show_keys)
-    P.plot_roc_pr({"val": (yv, pv), "test": (yt, pt)}, rdir / "roc_pr", title, "roc_pr" in show_keys)
-    P.plot_calibration_and_scores(yt, pt, thr, rdir / "calibration", title, "calibration" in show_keys)
     test_ds = GateDataset(test_df)
-    wrong = np.where((pt >= thr).astype(int) != yt)[0]
-    wrong = wrong[np.argsort(-np.abs(pt[wrong] - thr))]
-    P.plot_error_gallery(test_ds, wrong, pt[wrong], rdir / "errors", f"{title} — test errors ({len(wrong)})",
-                         "errors" in show_keys)
+    with PLOT_LOCK:
+        P.plot_history(hist, rdir / "history", title, "history" in show_keys)
+        P.plot_confusions({"val": val_op, "test": test_op}, rdir / "confusion", f"{title} — confusion @ {op}",
+                          show="confusion" in show_keys)
+        P.plot_roc_pr({"val": (yv, pv), "test": (yt, pt)}, rdir / "roc_pr", title, "roc_pr" in show_keys)
+        P.plot_calibration_and_scores(yt, pt, thr, rdir / "calibration", title, "calibration" in show_keys)
+        wrong = np.where((pt >= thr).astype(int) != yt)[0]
+        wrong = wrong[np.argsort(-np.abs(pt[wrong] - thr))]
+        P.plot_error_gallery(test_ds, wrong, pt[wrong], rdir / "errors", f"{title} — test errors ({len(wrong)})",
+                             "errors" in show_keys)
     try:
         rng = np.random.default_rng(0)
         pick = []
@@ -227,28 +275,20 @@ def run_model(ctx: Phase1, tier: str, spec: dict, pos: str = "") -> dict:
         pick = pick[:12]
         tf = build_transforms(spec["img_size"], mean, std, train=False)
         imgs = [test_ds.load_pil(i) for i in pick]
-        x = torch.stack([tf(im) for im in imgs]).to(ctx.device)
+        x = torch.stack([tf(im) for im in imgs]).to(device)
         cams = gradcam(model, x, 1)
         if cams is not None:
-            P.plot_cam_grid(imgs, list(cams), [f"{test_df.origin[i][:16]} p={pt[i]:.2f}" for i in pick],
-                            rdir / "gradcam", f"{title} — Grad-CAM for class 'photocard'", "gradcam" in show_keys)
+            with PLOT_LOCK:
+                P.plot_cam_grid(imgs, list(cams), [f"{test_df.origin[i][:16]} p={pt[i]:.2f}" for i in pick],
+                                rdir / "gradcam", f"{title} — Grad-CAM for class 'photocard'", "gradcam" in show_keys)
     except Exception as e:  # CAM is a nice-to-have, never fail the run on it
-        log.info(f"  grad-cam skipped: {e!r}")
-
-    # ---- efficiency
-    del loaders
-    gc.collect()
-    prof = profile_model(model, spec["img_size"], cpu_threads=tuple(cfg.get_path("eval.cpu_threads", [1, 4])),
-                         gpu=ctx.device.type == "cuda")
-    if spec.get("export_onnx", tier == "edge"):
-        prof.update(export_onnx(model, spec["img_size"], mdir / f"{name}.onnx"))
+        log.info(f"  [{name}] grad-cam skipped: {e!r}")
 
     best_row = hist[hist.is_best].iloc[-1]
     summary = {
         "model": name, "tier": tier, "timm": spec["timm"], "img_size": spec["img_size"],
         "epochs_run": int(hist.epoch.max()), "best_epoch": int(best_row.epoch),
-        "train_time_s": float(hist.epoch_time_s.sum()),
-        **{k: v for k, v in prof.items() if not isinstance(v, (dict, list))},
+        "train_time_s": float(hist.epoch_time_s.sum()), "peak_gpu_mem_gb": float(hist.gpu_mem_gb.max()),
         "operating_point": op, "threshold": thr,
         "val_roc_auc": val_op["roc_auc"], "val_f1": val_op["f1"], "val_recall": val_op["recall"],
         "val_log_loss": val_op["log_loss"],
@@ -258,35 +298,120 @@ def run_model(ctx: Phase1, tier: str, spec: dict, pos: str = "") -> dict:
         "test_f1_at_0.5": test_05["f1"], "test_acc_at_0.5": test_05["accuracy"],
     }
     full = {"summary": summary, "val": val_op, "test": test_op, "test_at_0.5": test_05,
-            "test_per_origin": per_origin, "profile": prof, "spec": spec}
+            "test_per_origin": per_origin, "profile": {}, "spec": spec}
     save_json(full, mdir / "metrics.json")
     save_json(full, rdir / "metrics.json")
-    log.info(f"  -> test@{op}: acc {test_op['accuracy']:.4f} f1 {test_op['f1']:.4f} recall {test_op['recall']:.4f} "
-             f"spec {test_op['specificity']:.4f} auc {test_op['roc_auc']:.4f} | cpu1 {prof['cpu1_median_ms']:.1f} ms "
-             f"| {prof['params_M']:.2f} M params | total {(time.perf_counter() - t_start) / 60:.1f} min")
+    log.info(f"  [{name}] -> test@{op}: acc {test_op['accuracy']:.4f} f1 {test_op['f1']:.4f} "
+             f"recall {test_op['recall']:.4f} spec {test_op['specificity']:.4f} auc {test_op['roc_auc']:.4f} "
+             f"| total {(time.perf_counter() - t_start) / 60:.1f} min")
 
-    del model
+    del model, loaders
     gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
+    if device.type == "cuda":
+        with torch.cuda.device(device):
+            torch.cuda.empty_cache()
     return full
 
 
-def run_tier(ctx: Phase1, tier: str, only: list[str] | None = None) -> pd.DataFrame:
-    """Train + evaluate every candidate of a tier. A failing model is logged and skipped."""
-    rows = []
-    specs = [s for s in tier_specs(ctx.cfg, tier) if not only or s["name"] in only]
-    ctx.logger.info(f"[{tier}] {len(specs)} candidates: {', '.join(s['name'] for s in specs)}")
-    for i, spec in enumerate(specs, 1):
-        try:
-            res = run_model(ctx, tier, spec, pos=f"{i}/{len(specs)}")
-            ctx.results[(tier, spec["name"])] = res
-            rows.append(res["summary"])
-        except Exception as e:
-            import traceback
+def profile_run(ctx: Phase1, tier: str, spec: dict) -> dict | None:
+    """Params / FLOPs / CPU latency / GPU throughput / ONNX for a trained model — run alone so the
+    numbers are not disturbed by concurrent training. Merged into metrics.json."""
+    import torch
 
-            ctx.logger.error(f"[{tier}] {spec['name']} FAILED: {e!r}\n{traceback.format_exc()}")
-            save_json({"error": repr(e), "traceback": traceback.format_exc()}, ctx.out / tier / spec["name"] / "error.json")
+    from ..models.classifiers import create_classifier, export_onnx, profile_model
+
+    cfg, log, name = ctx.cfg, ctx.logger, spec["name"]
+    mdir, rdir = ctx.out / tier / name, ctx.journal.root / "models" / tier / name
+    if not (mdir / "metrics.json").exists():
+        return None
+    full = load_json(mdir / "metrics.json")
+    if full.get("profile") and not cfg.get("force", False):
+        return full
+    model = create_classifier(spec["timm"], 2, pretrained=False, drop_rate=spec.get("drop_rate", 0.2))
+    model.load_state_dict(torch.load(mdir / "best.pt", map_location="cpu"))
+    prof = profile_model(model, spec["img_size"], cpu_threads=tuple(cfg.get_path("eval.cpu_threads", [1, 4])),
+                         gpu=torch.cuda.is_available())
+    if spec.get("export_onnx", tier == "edge"):
+        prof.update(export_onnx(model, spec["img_size"], mdir / f"{name}.onnx"))
+    full["profile"] = prof
+    full["summary"].update({k: v for k, v in prof.items() if not isinstance(v, (dict, list))})
+    save_json(full, mdir / "metrics.json")
+    ensure(rdir)
+    save_json(full, rdir / "metrics.json")
+    log.info(f"  [{name}] profile: {prof['params_M']:.2f} M params | {prof.get('gflops') or float('nan'):.2f} GFLOPs | "
+             f"cpu1 {prof['cpu1_median_ms']:.1f} ms | gpu {prof.get('gpu_imgs_per_s') or 0:.0f} img/s"
+             + (f" | onnx {prof['onnx_mb']:.1f} MB" if "onnx_mb" in prof else ""))
+    del model
+    gc.collect()
+    return full
+
+
+def _devices(ctx: Phase1) -> list:
+    import torch
+
+    if ctx.device.type != "cuda":
+        return [ctx.device]
+    n = torch.cuda.device_count()
+    if ctx.cfg.get_path("compute.strategy", "parallel_models") == "parallel_models" and n > 1:
+        return [torch.device(f"cuda:{i}") for i in range(n)]
+    return [torch.device("cuda:0")]
+
+
+def run_tier(ctx: Phase1, tier: str, only: list[str] | None = None) -> pd.DataFrame:
+    """Train + evaluate every candidate of a tier, then profile them one by one.
+
+    compute.strategy = parallel_models (default): one worker thread per GPU pulls the next model
+    from a queue, so 2×T4 train two models at once. A failing model is logged and skipped.
+    """
+    import queue
+    import time
+    import traceback
+
+    specs = [s for s in tier_specs(ctx.cfg, tier) if not only or s["name"] in only]
+    devices = _devices(ctx)
+    log = ctx.logger
+    log.info(f"[{tier}] {len(specs)} candidates on {len(devices)} device(s) {[str(d) for d in devices]}: "
+             f"{', '.join(s['name'] for s in specs)}")
+    t0 = time.perf_counter()
+    todo: queue.Queue = queue.Queue()
+    for i, s in enumerate(specs, 1):
+        todo.put((i, s))
+
+    def worker(device):
+        while True:
+            try:
+                i, spec = todo.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                ctx.results[(tier, spec["name"])] = run_model(ctx, tier, spec, f"{i}/{len(specs)}", device)
+            except Exception as e:
+                log.error(f"[{tier}] {spec['name']} FAILED: {e!r}\n{traceback.format_exc()}")
+                save_json({"error": repr(e), "traceback": traceback.format_exc()},
+                          ensure(ctx.out / tier / spec["name"]) / "error.json")
+
+    if len(devices) == 1:
+        worker(devices[0])
+    else:
+        threads = [threading.Thread(target=worker, args=(d,), name=f"train-{d}", daemon=True) for d in devices]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+    log.info(f"[{tier}] training finished in {(time.perf_counter() - t0) / 60:.1f} min — profiling efficiency (sequential) ...")
+
+    rows = []
+    for spec in specs:
+        try:
+            full = profile_run(ctx, tier, spec)
+            if full:
+                rows.append(full["summary"])
+        except Exception as e:
+            log.error(f"[{tier}] {spec['name']} profiling FAILED: {e!r}\n{traceback.format_exc()}")
+            f = ctx.out / tier / spec["name"] / "metrics.json"
+            if f.exists():
+                rows.append(load_json(f)["summary"])
+    log.info(f"[{tier}] done in {(time.perf_counter() - t0) / 60:.1f} min")
     return pd.DataFrame(rows)
 
 
@@ -297,7 +422,11 @@ def load_tier(ctx: Phase1, tier: str) -> pd.DataFrame:
         f = ctx.out / tier / spec["name"] / "metrics.json"
         if f.exists():
             rows.append(load_json(f)["summary"])
-    return pd.DataFrame(rows)
+    df = pd.DataFrame(rows)
+    for c in ("cpu1_median_ms", "cpu4_median_ms", "params_M", "gflops", "size_mb_fp32", "gpu_imgs_per_s"):
+        if len(df) and c not in df:
+            df[c] = np.nan  # profiling failed / not run: keep the comparison working
+    return df
 
 
 def select_auto(df: pd.DataFrame, sel: dict) -> tuple[str, str]:
@@ -306,7 +435,7 @@ def select_auto(df: pd.DataFrame, sel: dict) -> tuple[str, str]:
     by ``cost`` (lower is better). Ties broken by val_log_loss."""
     metric, tol, cost = sel.get("metric", "val_roc_auc"), sel.get("tolerance", 0.005), sel.get("cost", "cpu1_median_ms")
     best = df[metric].max()
-    pool = df[df[metric] >= best - tol].sort_values([cost, "val_log_loss"])
+    pool = df[df[metric] >= best - tol].sort_values([cost, "val_log_loss"], na_position="last")
     pick = pool.iloc[0].model
     why = (f"{metric} within {tol} of best ({best:.4f}): {', '.join(pool.model)}; "
            f"lowest {cost} -> {pick}")
@@ -314,7 +443,7 @@ def select_auto(df: pd.DataFrame, sel: dict) -> tuple[str, str]:
 
 
 COMPARE_COLS = ["model", "img_size", "params_M", "gflops", "size_mb_fp32", "cpu1_median_ms", "cpu4_median_ms",
-                "gpu_imgs_per_s", "onnx_mb", "epochs_run", "best_epoch", "train_time_s", "operating_point", "threshold",
+                "gpu_imgs_per_s", "onnx_mb", "epochs_run", "best_epoch", "train_time_s", "peak_gpu_mem_gb", "operating_point", "threshold",
                 "val_roc_auc", "val_f1", "val_log_loss", "test_accuracy", "test_balanced_accuracy", "test_precision",
                 "test_recall", "test_specificity", "test_f1", "test_f1_ci_lo", "test_f1_ci_hi", "test_mcc",
                 "test_roc_auc", "test_pr_auc", "test_ece", "test_brier", "test_fp", "test_fn"]

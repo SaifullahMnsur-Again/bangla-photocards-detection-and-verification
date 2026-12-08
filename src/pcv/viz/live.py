@@ -9,7 +9,7 @@ import io
 
 import pandas as pd
 
-from .style import AXIS, TRAIN_C, VAL_C, plt, series_color
+from .style import AXIS, PLOT_LOCK, TRAIN_C, VAL_C, plt, series_color
 
 
 class LiveCurves:
@@ -33,6 +33,10 @@ class LiveCurves:
     def __call__(self, h: pd.DataFrame) -> None:
         if not self.enabled or self.handle is None or h.empty:
             return
+        with PLOT_LOCK:
+            self._draw(h)
+
+    def _draw(self, h: pd.DataFrame) -> None:
         from IPython.display import Image
 
         fig, ax = plt.subplots(1, 3, figsize=(12, 2.8))

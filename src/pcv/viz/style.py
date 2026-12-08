@@ -1,6 +1,7 @@
 """House style for every figure in the paper (validated categorical palette, fixed order)."""
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
 import matplotlib
@@ -18,6 +19,9 @@ AXIS = "#c2c2c2"
 SEQ_CMAP = matplotlib.colors.LinearSegmentedColormap.from_list(
     "pcv_blue", ["#f4f8fd", "#cce3fd", "#84b9f3", "#338ced", "#1b64be", "#0e3d7e"])
 GOOD, CRITICAL = "#0aac23", "#dc3c3d"
+
+# pyplot is not thread-safe; models train in parallel threads, so every figure is drawn under this lock
+PLOT_LOCK = threading.RLock()
 
 TRAIN_C, VAL_C, TEST_C = SERIES[0], SERIES[1], SERIES[2]
 

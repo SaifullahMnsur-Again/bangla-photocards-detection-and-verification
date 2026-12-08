@@ -91,9 +91,13 @@ def train_classifier(model, loaders: dict, tcfg: dict, out_dir: str | Path, devi
     pmode = tcfg.get("progress", "auto")
 
     model = model.to(device)
-    if device.type == "cuda" and torch.cuda.device_count() > 1 and tcfg.get("multi_gpu", True):
+    if tcfg.get("channels_last", True) and device.type == "cuda":
+        model = model.to(memory_format=torch.channels_last)  # faster fp16 convs on tensor cores
+    if device.type == "cuda" and torch.cuda.device_count() > 1 and tcfg.get("multi_gpu") == "dataparallel":
         model = nn.DataParallel(model)
-        log(f"  DataParallel on {torch.cuda.device_count()} GPUs")
+        log(f"  [{name}] DataParallel on {torch.cuda.device_count()} GPUs")
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
 
     weight = None
     if tcfg.get("class_weighted_loss", True) and class_counts:
@@ -163,7 +167,7 @@ def train_classifier(model, loaders: dict, tcfg: dict, out_dir: str | Path, devi
             "val_specificity": vm["specificity"],
             "epoch_time_s": time.perf_counter() - t0,
             "train_time_s": train_time,
-            "gpu_mem_gb": (torch.cuda.max_memory_allocated() / 2**30) if device.type == "cuda" else 0.0,
+            "gpu_mem_gb": (torch.cuda.max_memory_allocated(device) / 2**30) if device.type == "cuda" else 0.0,
         }
         score = vloss if monitor == "loss" else vm.get(monitor, vm["roc_auc"])
         if np.isnan(score):
@@ -184,11 +188,11 @@ def train_classifier(model, loaders: dict, tcfg: dict, out_dir: str | Path, devi
             try:
                 on_epoch_end(pd.DataFrame(hist))
             except Exception as e:  # a display problem must never stop training
-                log(f"  (live view skipped: {e!r})")
-        log(f"  ep {ep:02d}/{epochs} loss {row['train_loss']:.4f}/{vloss:.4f} acc {row['train_acc']:.3f}/{vm['accuracy']:.3f} "
+                log(f"  [{name}] (live view skipped: {e!r})")
+        log(f"  [{name}] ep {ep:02d}/{epochs} loss {row['train_loss']:.4f}/{vloss:.4f} acc {row['train_acc']:.3f}/{vm['accuracy']:.3f} "
             f"f1 {vm['f1']:.3f} auc {vm['roc_auc']:.4f} lr {row['lr']:.2e} {row['epoch_time_s']:.0f}s {'*' if improved else ''}")
         if bad >= patience and ep > freeze_epochs:
-            log(f"  early stop at epoch {ep} (best {best_epoch})")
+            log(f"  [{name}] early stop at epoch {ep} (best {best_epoch})")
             break
 
     h = pd.DataFrame(hist)
