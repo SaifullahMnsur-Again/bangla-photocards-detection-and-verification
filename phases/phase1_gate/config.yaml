@@ -57,6 +57,8 @@ eval:
   cpu_threads: [1, 4]           # latency measured single-thread (edge proxy) and 4-thread
 
 viz:
+  progress: auto                # live progress bar per epoch: auto (widget) | text (plain, also in commit logs) | off
+  live_plot: true               # loss/acc/AUC chart per model, redrawn in place after every epoch
   show_dataset: true
   show_per_model: [history]     # any of: history, confusion, roc_pr, calibration, errors, gradcam
 

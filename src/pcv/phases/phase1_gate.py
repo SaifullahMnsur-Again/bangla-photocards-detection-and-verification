@@ -152,12 +152,15 @@ def _operating_threshold(spec: dict, yv, pv) -> tuple[float, str]:
     return M.threshold_max_f1(yv, pv), "max_f1"
 
 
-def run_model(ctx: Phase1, tier: str, spec: dict) -> dict:
+def run_model(ctx: Phase1, tier: str, spec: dict, pos: str = "") -> dict:
+    import time
+
     import torch
 
     from ..models.classifiers import create_classifier, export_onnx, norm_stats, profile_model
     from ..train.classifier import predict_proba, train_classifier
     from ..viz.gradcam import gradcam
+    from ..viz.live import LiveCurves
 
     cfg, log = ctx.cfg, ctx.logger
     name = spec["name"]
@@ -169,7 +172,9 @@ def run_model(ctx: Phase1, tier: str, spec: dict) -> dict:
         return load_json(mdir / "metrics.json")
 
     seed_everything(cfg.get("seed", 42))
-    log.info(f"[{tier}] {name} ({spec['timm']}) img={spec['img_size']}")
+    t_start = time.perf_counter()
+    log.info(f"{'=' * 20} [{tier} {pos}] {name}  ({spec['timm']}, img {spec['img_size']}, "
+             f"batch {spec['batch_size']}) {'=' * 20}")
     model = create_classifier(spec["timm"], 2, pretrained=spec.get("pretrained", True),
                               drop_rate=spec.get("drop_rate", 0.2))
     mean, std = norm_stats(model)
@@ -179,7 +184,11 @@ def run_model(ctx: Phase1, tier: str, spec: dict) -> dict:
     counts = ctx.gdf[ctx.gdf.split == "train"].label.value_counts().to_dict()
     tcfg = {**cfg.train, **{k: spec[k] for k in ("lr", "epochs", "weight_decay", "freeze_backbone_epochs",
                                                    "monitor", "patience") if k in spec}}
-    hist = train_classifier(model, loaders, tcfg, mdir, ctx.device, log, class_counts=counts)
+    tcfg.setdefault("progress", cfg.get_path("viz.progress", "auto"))
+    live = LiveCurves(f"{tier} {pos} · {name}", enabled=bool(cfg.get_path("viz.live_plot", True)))
+    hist = train_classifier(model, loaders, tcfg, mdir, ctx.device, log, class_counts=counts, name=name,
+                            on_epoch_end=live)
+    log.info(f"  training done in {(time.perf_counter() - t_start) / 60:.1f} min — evaluating, profiling, plotting ...")
     shutil.copy(mdir / "history.csv", rdir / "history.csv")
 
     model = model.to(ctx.device)
@@ -254,7 +263,7 @@ def run_model(ctx: Phase1, tier: str, spec: dict) -> dict:
     save_json(full, rdir / "metrics.json")
     log.info(f"  -> test@{op}: acc {test_op['accuracy']:.4f} f1 {test_op['f1']:.4f} recall {test_op['recall']:.4f} "
              f"spec {test_op['specificity']:.4f} auc {test_op['roc_auc']:.4f} | cpu1 {prof['cpu1_median_ms']:.1f} ms "
-             f"| {prof['params_M']:.2f} M params")
+             f"| {prof['params_M']:.2f} M params | total {(time.perf_counter() - t_start) / 60:.1f} min")
 
     del model
     gc.collect()
@@ -266,11 +275,11 @@ def run_model(ctx: Phase1, tier: str, spec: dict) -> dict:
 def run_tier(ctx: Phase1, tier: str, only: list[str] | None = None) -> pd.DataFrame:
     """Train + evaluate every candidate of a tier. A failing model is logged and skipped."""
     rows = []
-    for spec in tier_specs(ctx.cfg, tier):
-        if only and spec["name"] not in only:
-            continue
+    specs = [s for s in tier_specs(ctx.cfg, tier) if not only or s["name"] in only]
+    ctx.logger.info(f"[{tier}] {len(specs)} candidates: {', '.join(s['name'] for s in specs)}")
+    for i, spec in enumerate(specs, 1):
         try:
-            res = run_model(ctx, tier, spec)
+            res = run_model(ctx, tier, spec, pos=f"{i}/{len(specs)}")
             ctx.results[(tier, spec["name"])] = res
             rows.append(res["summary"])
         except Exception as e:

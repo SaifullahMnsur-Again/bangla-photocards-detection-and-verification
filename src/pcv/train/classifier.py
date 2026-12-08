@@ -26,8 +26,23 @@ def _set_backbone_trainable(model, trainable: bool) -> None:
             p.requires_grad = trainable
 
 
+def progress(iterable, desc: str = "", total: int | None = None, mode: str = "auto", leave: bool = False):
+    """Live progress bar. mode: auto (widget in notebooks, text elsewhere) | text | off."""
+    if mode == "off":
+        return iterable
+    try:
+        if mode == "text":
+            from tqdm import tqdm
+        else:
+            from tqdm.auto import tqdm
+    except ImportError:
+        return iterable
+    return tqdm(iterable, desc=desc, total=total, leave=leave, dynamic_ncols=True, mininterval=0.5)
+
+
 @np.errstate(all="ignore")
-def predict_proba(model, loader, device, amp: bool = True) -> tuple[np.ndarray, np.ndarray, float]:
+def predict_proba(model, loader, device, amp: bool = True, desc: str = "",
+                  progress_mode: str = "off") -> tuple[np.ndarray, np.ndarray, float]:
     """Returns (y_true, p_class1, mean CE loss)."""
     import torch
     import torch.nn.functional as F
@@ -35,7 +50,7 @@ def predict_proba(model, loader, device, amp: bool = True) -> tuple[np.ndarray, 
     model.eval()
     ys, ps, loss_sum, n = [], [], 0.0, 0
     with torch.inference_mode():
-        for x, y in loader:
+        for x, y in progress(loader, desc or "eval", len(loader), progress_mode):
             x = x.to(device, non_blocking=True)
             y = y.to(device, non_blocking=True)
             with torch.autocast(device.type, dtype=torch.float16, enabled=amp and device.type == "cuda"):
@@ -49,9 +64,11 @@ def predict_proba(model, loader, device, amp: bool = True) -> tuple[np.ndarray, 
 
 
 def train_classifier(model, loaders: dict, tcfg: dict, out_dir: str | Path, device, logger=None,
-                     class_counts: dict | None = None) -> pd.DataFrame:
+                     class_counts: dict | None = None, name: str = "model", on_epoch_end=None) -> pd.DataFrame:
     """Train and keep the best checkpoint (by ``tcfg['monitor']`` on val) at out_dir/best.pt.
 
+    Live feedback: a progress bar per epoch (``tcfg['progress']``: auto|text|off), one log line per
+    epoch, and ``on_epoch_end(history_df)`` (e.g. a live chart) after every epoch.
     Returns the per-epoch history DataFrame (also written to out_dir/history.csv).
     """
     import torch
@@ -71,6 +88,7 @@ def train_classifier(model, loaders: dict, tcfg: dict, out_dir: str | Path, devi
     patience = int(tcfg.get("patience", 6))
     amp = bool(tcfg.get("amp", True)) and device.type == "cuda"
     grad_clip = tcfg.get("grad_clip", 1.0)
+    pmode = tcfg.get("progress", "auto")
 
     model = model.to(device)
     if device.type == "cuda" and torch.cuda.device_count() > 1 and tcfg.get("multi_gpu", True):
@@ -104,7 +122,9 @@ def train_classifier(model, loaders: dict, tcfg: dict, out_dir: str | Path, devi
         model.train()
         t0 = time.perf_counter()
         loss_sum, correct, n = 0.0, 0, 0
-        for x, y in loaders["train"]:
+        bar = progress(loaders["train"], f"{name} ep {ep}/{epochs}" + (" [head only]" if frozen else ""),
+                       len(loaders["train"]), pmode)
+        for step, (x, y) in enumerate(bar):
             x = x.to(device, non_blocking=True)
             y = y.to(device, non_blocking=True)
             with torch.autocast(device.type, dtype=torch.float16, enabled=amp):
@@ -121,9 +141,12 @@ def train_classifier(model, loaders: dict, tcfg: dict, out_dir: str | Path, devi
             loss_sum += loss.item() * len(y)
             correct += (logits.argmax(1) == y).sum().item()
             n += len(y)
+            if hasattr(bar, "set_postfix") and (step % 5 == 0 or step == len(loaders["train"]) - 1):
+                bar.set_postfix(loss=f"{loss_sum / n:.4f}", acc=f"{correct / n:.3f}",
+                                lr=f"{opt.param_groups[0]['lr']:.1e}", refresh=False)
         train_time = time.perf_counter() - t0
 
-        yv, pv, vloss = predict_proba(model, loaders["val"], device, amp)
+        yv, pv, vloss = predict_proba(model, loaders["val"], device, amp, f"{name} ep {ep} val", pmode)
         vm = binary_metrics(yv, pv, 0.5)
         row = {
             "epoch": ep,
@@ -156,6 +179,12 @@ def train_classifier(model, loaders: dict, tcfg: dict, out_dir: str | Path, devi
             torch.save(unwrap(model).state_dict(), out_dir / "best.pt")
         else:
             bad += 1
+        pd.DataFrame(hist).to_csv(out_dir / "history.csv", index=False)  # live on disk too
+        if on_epoch_end is not None:
+            try:
+                on_epoch_end(pd.DataFrame(hist))
+            except Exception as e:  # a display problem must never stop training
+                log(f"  (live view skipped: {e!r})")
         log(f"  ep {ep:02d}/{epochs} loss {row['train_loss']:.4f}/{vloss:.4f} acc {row['train_acc']:.3f}/{vm['accuracy']:.3f} "
             f"f1 {vm['f1']:.3f} auc {vm['roc_auc']:.4f} lr {row['lr']:.2e} {row['epoch_time_s']:.0f}s {'*' if improved else ''}")
         if bad >= patience and ep > freeze_epochs:
