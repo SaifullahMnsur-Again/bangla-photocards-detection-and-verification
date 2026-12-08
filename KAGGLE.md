@@ -103,8 +103,8 @@ outputs/phase1_gate/
 research/phase1_gate/
   README.md (index), NOTES.md (method decisions + caveats), environment.json, config_resolved.yaml
   dataset/   cleaning report, label conflicts, exact splits, composition tables + figures
-  tables/    leaderboards (csv/md/tex), all-epoch histories, per-origin accuracy, McNemar, auto-selection
-  figures/   metric/cost bars, Pareto fronts, validation curves, ROC/PR overlays, per-origin heatmap
+  tables/    leaderboards (csv/md/tex), all-epoch histories, per-class accuracy, McNemar, auto-selection
+  figures/   metric/cost bars, Pareto fronts, validation curves, ROC/PR overlays, per-class heatmap
   models/<tier>/<model>/  history, confusion, ROC/PR, calibration, error gallery, Grad-CAM
   final/<tier>/           the chosen model's figures
   selection.json
