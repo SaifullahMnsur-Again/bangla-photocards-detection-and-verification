@@ -15,9 +15,7 @@ Cleaning (reported, never silent)
       (drop | positive | negative); the list is written for manual review
 
 Split
-    * images that also exist in v1 keep their v1 split, so phases 2-5 can be evaluated on
-      v1 test images the gate has never seen
-    * everything else: seeded split stratified by (label, family), 70/15/15 by default
+    * seeded split stratified by (label, family), 70/15/15 by default (exact split saved for reproducibility)
 
 Optional extras (off by default): v1 inner-photo crops as hard negatives, external folders.
 Every sample keeps ``origin`` (label/family) and ``source`` (outlet/account) for per-group analysis.
@@ -122,14 +120,12 @@ def scan_photocard_or_not(root: Path, dcfg: dict, log=print) -> tuple[pd.DataFra
     return df.reset_index(drop=True), conflicts.reset_index(drop=True), rep
 
 
-def assign_splits(df: pd.DataFrame, v1_splits: dict[str, str] | None, ratios, seed: int) -> pd.DataFrame:
-    """v1 images keep their v1 split; the rest: seeded split stratified by (label, family)."""
+def assign_splits(df: pd.DataFrame, ratios, seed: int) -> pd.DataFrame:
+    """Seeded train/val/test split, stratified by (label, family)."""
     df = df.copy()
-    df["split"] = df["name"].map(v1_splits) if v1_splits else None
-    df["split_rule"] = np.where(df.split.notna(), "v1", "stratified")
+    df["split"] = None
     rng = np.random.default_rng(seed)
-    free = df[df.split.isna()]
-    for _, g in free.groupby(["label", "family"], sort=True):
+    for _, g in df.groupby(["label", "family"], sort=True):
         idx = g.sort_values("name").index.to_numpy()
         idx = idx[rng.permutation(len(idx))]
         n = len(idx)
@@ -142,20 +138,15 @@ def assign_splits(df: pd.DataFrame, v1_splits: dict[str, str] | None, ratios, se
 
 
 # ---------------------------------------------------------------- builder
-def build_gate_index(dcfg: dict, po_root: Path, v1_meta: pd.DataFrame | None, seed: int = 42, logger=None,
+def build_gate_index(dcfg: dict, po_root: Path, seed: int = 42, logger=None,
                      v1_index: pd.DataFrame | None = None) -> tuple[pd.DataFrame, dict, pd.DataFrame]:
     """Returns (gate samples, report, label-conflict table).
 
-    v1_meta: metadata.csv of classification-detection-dataset-v1 (for split alignment), optional.
     v1_index: full v1 index with boxes — only needed for the inner_photo extra.
     """
     log = logger.info if logger else print
     df, conflicts, rep = scan_photocard_or_not(po_root, dcfg, log)
-    v1_splits = None
-    if dcfg.get("follow_v1_split", True) and v1_meta is not None:
-        v1_splits = dict(zip(v1_meta.image_id, v1_meta.split))
-    df = assign_splits(df, v1_splits, tuple(dcfg.get("split_ratios", (0.7, 0.15, 0.15))), seed)
-    rep["split_rule_counts"] = df.split_rule.value_counts().to_dict()
+    df = assign_splits(df, tuple(dcfg.get("split_ratios", (0.7, 0.15, 0.15))), seed)
     df["origin"] = np.where(df.label == 1, "photocard/", "non_photocard/") + df.family
     for c in ("x1", "y1", "x2", "y2"):
         df[c] = -1

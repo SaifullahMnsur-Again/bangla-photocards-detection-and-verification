@@ -13,8 +13,8 @@ The code comes from GitHub: the notebook clones the public repo
 | Accelerator | GPU T4 ×2 |
 | Internet | **On** (GitHub clone, pretrained weights, `pip install onnx onnxruntime`) |
 
-Not needed: the v1 detection dataset (its train/val/test assignment ships in the repo as
-`phases/phase1_gate/v1_split.csv`), a code dataset, or API keys.
+Not needed: the v1 detection dataset, a code dataset, or API keys. The train/val/test split
+is made from the two folders (seeded, stratified) and saved to `research/phase1_gate/dataset/gate_splits.csv`.
 
 ## One-time: upload the dataset
 

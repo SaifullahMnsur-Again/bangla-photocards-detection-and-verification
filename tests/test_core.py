@@ -64,27 +64,26 @@ def test_family_of():
     assert family_of("x.jpg")[0] == "other"
 
 
-def test_assign_splits_follows_v1_and_stratifies():
+def test_assign_splits_stratifies():
     from pcv.data.gate import assign_splits
 
-    df = pd.DataFrame({"name": [f"f{i}.jpg" for i in range(200)] + ["v1.jpg"],
-                       "label": [i % 2 for i in range(200)] + [1], "family": ["a"] * 201})
-    out = assign_splits(df, {"v1.jpg": "test"}, (0.7, 0.15, 0.15), seed=0)
-    assert out.loc[out.name == "v1.jpg", "split"].item() == "test"
+    df = pd.DataFrame({"name": [f"f{i}.jpg" for i in range(200)],
+                       "label": [i % 2 for i in range(200)], "family": ["a"] * 200})
+    out = assign_splits(df, (0.7, 0.15, 0.15), seed=0)
     assert out.split.notna().all()
+    assert out.groupby("split").label.mean().between(0.4, 0.6).all()
     assert 0.6 < (out.split == "train").mean() < 0.8
 
 
 PO = REPO_ROOT / "dataset" / "photocard-or-not-dataset"
-V1 = REPO_ROOT / "dataset" / "classification-detection-dataset-v1"
 
 
-@pytest.mark.skipif(not (PO.exists() and V1.exists()), reason="local datasets not present")
+@pytest.mark.skipif(not PO.exists(), reason="local dataset not present")
 def test_gate_index_real_data():
     from pcv.data.gate import build_gate_index
 
     cfg = load_config("phases/phase1_gate/config.yaml")
-    g, rep, conflicts = build_gate_index(cfg.data, PO, pd.read_csv(V1 / "metadata.csv"), logger=None)
+    g, rep, conflicts = build_gate_index(cfg.data, PO, logger=None)
     assert set(g.label) == {0, 1} and g.split.notna().all()
     assert g.group.is_unique  # no duplicate images left
     assert rep["conflicting_images"] == len(set(conflicts.group))

@@ -27,7 +27,7 @@ from ..data.gate import (GateDataset, build_gate_index, build_transforms, gate_s
                          resolve_photocard_or_not)
 from ..data.photocards import load_index, resolve_root
 from ..eval import metrics as M
-from ..paths import OUTPUT_DIR, REPO_ROOT, RESEARCH_DIR, ensure
+from ..paths import OUTPUT_DIR, RESEARCH_DIR, ensure
 from ..report.journal import Journal
 from ..utils import get_device, get_logger, load_json, save_json, seed_everything
 from ..viz import plots as P
@@ -76,22 +76,14 @@ def prepare(cfg: Cfg) -> Phase1:
     dcfg = cfg.data
     po_root = resolve_photocard_or_not(dcfg)
     logger.info(f"photocard-or-not dataset: {po_root}   device: {device}")
-    v1_meta, v1_index = None, None
-    split_file = cfg.get_path("data.v1_split_file")
-    if cfg.get_path("data.follow_v1_split", True) and split_file:
-        p = Path(split_file) if Path(split_file).is_absolute() else REPO_ROOT / split_file
-        if p.exists():
-            v1_meta = pd.read_csv(p)  # image_id, split — shipped in the repo, v1 dataset not needed
-            logger.info(f"v1 split alignment from {p.name} ({len(v1_meta)} images)")
-        else:
-            logger.warning(f"{p} not found: no split alignment with phases 2-5 (all images split randomly)")
+    v1_index = None
     if cfg.get_path("data.extras.v1_inner_photo.enabled", False):
         try:  # this optional extra needs the full v1 dataset (boxes) attached
             v1_index = load_index(resolve_root(cfg.get_path("data.v1_root_hint")))
         except FileNotFoundError:
             logger.warning("v1_inner_photo enabled but v1 dataset not attached — extra skipped")
 
-    gdf, rep, conflicts = build_gate_index(dcfg, po_root, v1_meta, seed=cfg.get("seed", 42), logger=logger,
+    gdf, rep, conflicts = build_gate_index(dcfg, po_root, seed=cfg.get("seed", 42), logger=logger,
                                            v1_index=v1_index)
     gdf.to_csv(out / "gate_index.csv", index=False)
     journal.json(rep, "gate_dataset_report", "dataset")
@@ -124,9 +116,8 @@ def prepare(cfg: Cfg) -> Phase1:
                  f"Exact duplicates detected by MD5. {rep['conflicting_images']} images appear under BOTH labels "
                  f"(policy: {rep['conflict_policy']}; listed in dataset/label_conflicts.csv); "
                  f"{rep['within_class_duplicates_removed']} within-class duplicates removed; {rep['n_clean']} clean images.\n\n"
-                 "Split: images that also belong to classification-detection-dataset-v1 keep their v1 split "
-                 "(so later phases can be evaluated end-to-end on v1 test images unseen by the gate); the rest "
-                 f"use a seeded split stratified by (label, family). Split rules used: {rep.get('split_rule_counts')}.\n\n"
+                 f"Split: seeded (seed {cfg.get('seed', 42)}) train/val/test {list(dcfg.get('split_ratios', [0.7, 0.15, 0.15]))}, "
+                 "stratified by (label, family); exact assignment in dataset/gate_splits.csv.\n\n"
                  f"Composition:\n\n{comp_txt}")
     journal.note("Caveat: family imbalance",
                  "Positives are dominated by the five v1 news outlets while negatives are dominated by "

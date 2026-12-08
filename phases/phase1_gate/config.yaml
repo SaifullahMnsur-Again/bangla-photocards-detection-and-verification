@@ -13,13 +13,9 @@ data:
   class_dirs: {news_photocard: 1, non_photocard: 0}
   dedup: true                      # MD5: exact duplicates collapse to one sample
   conflict_policy: drop            # same image in both folders: drop | positive | negative
-  # Split: images also in classification-detection-dataset-v1 keep their v1 split (consistent with phases 2-5);
-  # the rest: seeded split stratified by (label, family). v1_split.csv (image_id, split) ships with the repo,
-  # so the v1 dataset itself does NOT need to be attached.
-  follow_v1_split: true
-  v1_split_file: phases/phase1_gate/v1_split.csv      # relative to the repo root
-  v1_root_hint: classification-detection-dataset-v1   # only used by extras.v1_inner_photo
+  # Split: seeded, stratified by (label, family)
   split_ratios: [0.7, 0.15, 0.15]
+  v1_root_hint: classification-detection-dataset-v1   # only used by extras.v1_inner_photo (off)
   debug_fraction: null             # e.g. 0.15 for a quick debug run
 
   extras:                          # optional additional samples, all OFF by default

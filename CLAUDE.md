@@ -32,7 +32,7 @@ Research project: verify news photocards — (1) is it a photocard, (2) is the c
   Claude writes code only; be extra careful since it is not executed locally.
 - This folder is the git repo (public GitHub: SaifullahMnsur-Again/bangla-photocards-detection-and-verification).
   The Kaggle notebook clones `main` on every run, so code must be pushed before a run (see KAGGLE.md).
-- Phase 1 uses only `photocard-or-not-dataset`; v1 split alignment comes from `phases/phase1_gate/v1_split.csv`.
+- Phase 1 uses only `photocard-or-not-dataset` (own seeded stratified split; no dependency on v1).
 1. Edit modules in `src/pcv/`, commit, push.
 2. User runs the phase notebook on Kaggle (only the image dataset is attached).
 3. User downloads `/kaggle/working/research/<phase>` into `research/<phase>`, commits, shares
