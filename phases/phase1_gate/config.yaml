@@ -1,0 +1,99 @@
+# PHASE 1 — A1 edge gate + A2 server gate ("is this a news photocard?")
+# Override anything from the notebook:  load_config(CFG, {"train.epochs": 2, "data.debug_fraction": 0.1})
+
+phase_name: phase1_gate
+seed: 42
+device: auto          # auto | cpu
+num_workers: 4        # Kaggle gives 4 CPU cores
+force: false          # true = retrain even if outputs/<phase>/<tier>/<model>/metrics.json exists
+
+data:
+  # Primary: photocard-or-not-dataset/{news_photocard,non_photocard}/  (searched under /kaggle/input or ./dataset)
+  root_hint: photocard-or-not-dataset
+  class_dirs: {news_photocard: 1, non_photocard: 0}
+  dedup: true                      # MD5: exact duplicates collapse to one sample
+  conflict_policy: drop            # same image in both folders: drop | positive | negative
+  # Split: images also in classification-detection-dataset-v1 keep their v1 split (consistent with phases 2-5);
+  # the rest: seeded split stratified by (label, family). v1_split.csv (image_id, split) ships with the repo,
+  # so the v1 dataset itself does NOT need to be attached.
+  follow_v1_split: true
+  v1_split_file: phases/phase1_gate/v1_split.csv      # relative to the repo root
+  v1_root_hint: classification-detection-dataset-v1   # only used by extras.v1_inner_photo
+  split_ratios: [0.7, 0.15, 0.15]
+  debug_fraction: null             # e.g. 0.15 for a quick debug run
+
+  extras:                          # optional additional samples, all OFF by default
+    v1_inner_photo:                # plain photo region cropped from v1 cards = hard negatives (needs v1 attached)
+      enabled: false
+      classes: [image]
+      max_per_image: 1
+      min_side_px: 96
+      max_area: 0.92
+    # Extra image folders (attached Kaggle datasets). `path`: folder or glob; label 0 = non_photocard (default).
+    external: []
+    #  - {name: memes, path: "/kaggle/input/<dataset>", max_images: 1000, label: 0}
+
+augment:
+  rrc_scale: [0.6, 1.0]
+  rrc_ratio: [0.7, 1.4]
+  hflip: 0.0          # off: mirrored text is not a realistic input
+  color_jitter: 0.3
+  grayscale: 0.05
+  blur: 0.1
+  erasing: 0.1
+
+train:
+  epochs: 20
+  lr: 3.0e-4
+  weight_decay: 0.05
+  warmup_epochs: 1
+  freeze_backbone_epochs: 1     # head-only warm start protects pretrained features on a small dataset
+  label_smoothing: 0.05
+  class_weighted_loss: true
+  monitor: roc_auc              # val metric for best-checkpoint + early stopping (ties -> lower val loss)
+  patience: 6
+  amp: true
+  multi_gpu: true               # DataParallel across the 2×T4
+  grad_clip: 1.0
+
+eval:
+  bootstrap: 1000               # bootstrap resamples for test CIs
+  cpu_threads: [1, 4]           # latency measured single-thread (edge proxy) and 4-thread
+
+viz:
+  show_dataset: true
+  show_per_model: [history]     # any of: history, confusion, roc_pr, calibration, errors, gradcam
+
+tiers:
+  # ---------------- A1: runs on the user's device -> tiny, fast, high recall
+  edge:
+    img_size: 224
+    batch_size: 64
+    operating_point: "recall@0.99"   # threshold chosen on VAL so ≥99% of photocards pass
+    export_onnx: true
+    selection: {metric: val_roc_auc, tolerance: 0.005, cost: cpu1_median_ms}
+    models:
+      - {name: lcnet_050,          timm: lcnet_050.ra2_in1k}
+      - {name: mobilenetv3_small,  timm: mobilenetv3_small_100.lamb_in1k}
+      - {name: mobilenetv4_small,  timm: mobilenetv4_conv_small.e2400_r224_in1k}
+      - {name: lcnet_100,          timm: lcnet_100.ra2_in1k}
+      - {name: ghostnet_100,       timm: ghostnet_100.in1k}
+      - {name: mobilenetv3_large,  timm: mobilenetv3_large_100.ra_in1k}
+      - {name: efficientnet_lite0, timm: efficientnet_lite0.ra_in1k}
+      - {name: mobilevitv2_050,    timm: mobilevitv2_050.cvnets_in1k, img_size: 256}
+
+  # ---------------- A2: runs on the server -> accuracy first, but cost still matters
+  server:
+    img_size: 224
+    batch_size: 48
+    operating_point: max_f1
+    export_onnx: false
+    selection: {metric: val_roc_auc, tolerance: 0.002, cost: cpu4_median_ms}
+    models:
+      - {name: efficientnet_b2,  timm: efficientnet_b2.ra_in1k, img_size: 256}
+      - {name: resnet50,         timm: resnet50.a1_in1k}
+      - {name: convnext_tiny,    timm: convnext_tiny.in12k_ft_in1k, lr: 1.0e-4}
+      - {name: convnextv2_nano,  timm: convnextv2_nano.fcmae_ft_in22k_in1k, lr: 1.5e-4}
+      - {name: vit_small,        timm: vit_small_patch16_224.augreg_in21k_ft_in1k, lr: 1.0e-4}
+      - {name: swin_tiny,        timm: swin_tiny_patch4_window7_224.ms_in1k, lr: 1.0e-4}
+      - {name: efficientvit_b1,  timm: efficientvit_b1.r224_in1k}

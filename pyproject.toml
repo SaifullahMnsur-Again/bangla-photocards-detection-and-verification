@@ -1,0 +1,9 @@
+[project]
+name = "pcv"
+version = "0.1.0"
+description = "Photocard verification research codebase"
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

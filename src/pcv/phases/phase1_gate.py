@@ -1,0 +1,453 @@
+"""PHASE 1 — A1 (edge) and A2 (server) "is this a news photocard?" gates.
+
+Notebook flow (each step is one call):
+
+    ctx = p1.prepare(cfg)              # data index, dataset stats + figures
+    p1.run_tier(ctx, "edge")           # train/eval/profile every edge candidate
+    p1.compare(ctx, "edge")            # leaderboard, Pareto, overlays, McNemar
+    p1.run_tier(ctx, "server")
+    p1.compare(ctx, "server")
+    p1.finalize(ctx, edge="auto", server="auto")   # or a model name chosen manually
+
+Re-running is cheap: a model whose metrics.json already exists is loaded, not
+retrained (set ``force: true`` in the config to retrain).
+"""
+from __future__ import annotations
+
+import gc
+import shutil
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from ..config import Cfg, save_config
+from ..data.gate import (GateDataset, build_gate_index, build_transforms, gate_summary, make_loaders,
+                         resolve_photocard_or_not)
+from ..data.photocards import load_index, resolve_root
+from ..eval import metrics as M
+from ..paths import OUTPUT_DIR, REPO_ROOT, RESEARCH_DIR, ensure
+from ..report.journal import Journal
+from ..utils import get_device, get_logger, load_json, save_json, seed_everything
+from ..viz import plots as P
+
+TIERS = ("edge", "server")
+
+
+@dataclass
+class Phase1:
+    cfg: Cfg
+    index: pd.DataFrame | None  # v1 index (only loaded when a v1-based extra is enabled)
+    gdf: pd.DataFrame
+    out: Path
+    journal: Journal
+    logger: object
+    device: object
+    results: dict = field(default_factory=dict)
+
+
+# ====================================================================== prepare
+def prepare(cfg: Cfg) -> Phase1:
+    name = cfg.get("phase_name", "phase1_gate")
+    if cfg.get_path("data.debug_fraction"):
+        name += "_debug"  # debug results must never be cached as / mixed with the real run
+    out = ensure(OUTPUT_DIR / name)
+    resumed = None
+    if cfg.get("resume_from"):
+        # <prev>/outputs/<phase> and its sibling <prev>/research/<phase>; copyfile -> writable copies
+        src = Path(cfg.resume_from)
+        if src.is_dir():
+            shutil.copytree(src, out, dirs_exist_ok=True, copy_function=shutil.copyfile)
+            rsrc = src.parents[1] / "research" / src.name
+            if rsrc.is_dir():
+                shutil.copytree(rsrc, RESEARCH_DIR / name, dirs_exist_ok=True, copy_function=shutil.copyfile)
+            resumed = src
+    logger = get_logger("pcv.phase1", out / "run.log")
+    if cfg.get("resume_from"):
+        logger.info(f"resumed from {resumed}" if resumed else f"resume_from {cfg.resume_from} not found — fresh start")
+    seed_everything(cfg.get("seed", 42))
+    device = get_device(cfg.get("device", "auto"))
+    journal = Journal(RESEARCH_DIR / name)
+    journal.environment()
+    save_config(cfg, journal.root / "config_resolved.yaml")
+    show = cfg.get_path("viz.show_dataset", True)
+
+    dcfg = cfg.data
+    po_root = resolve_photocard_or_not(dcfg)
+    logger.info(f"photocard-or-not dataset: {po_root}   device: {device}")
+    v1_meta, v1_index = None, None
+    split_file = cfg.get_path("data.v1_split_file")
+    if cfg.get_path("data.follow_v1_split", True) and split_file:
+        p = Path(split_file) if Path(split_file).is_absolute() else REPO_ROOT / split_file
+        if p.exists():
+            v1_meta = pd.read_csv(p)  # image_id, split — shipped in the repo, v1 dataset not needed
+            logger.info(f"v1 split alignment from {p.name} ({len(v1_meta)} images)")
+        else:
+            logger.warning(f"{p} not found: no split alignment with phases 2-5 (all images split randomly)")
+    if cfg.get_path("data.extras.v1_inner_photo.enabled", False):
+        try:  # this optional extra needs the full v1 dataset (boxes) attached
+            v1_index = load_index(resolve_root(cfg.get_path("data.v1_root_hint")))
+        except FileNotFoundError:
+            logger.warning("v1_inner_photo enabled but v1 dataset not attached — extra skipped")
+
+    gdf, rep, conflicts = build_gate_index(dcfg, po_root, v1_meta, seed=cfg.get("seed", 42), logger=logger,
+                                           v1_index=v1_index)
+    gdf.to_csv(out / "gate_index.csv", index=False)
+    journal.json(rep, "gate_dataset_report", "dataset")
+    if len(conflicts):
+        journal.table(conflicts[["name", "label", "family", "source", "group"]], "label_conflicts", "dataset")
+    splits = gdf.assign(file=gdf.path.map(lambda p: Path(p).name))[["file", "label", "split", "origin", "source"]]
+    journal.table(splits, "gate_splits", "dataset")  # exact split, for reproducibility
+    comp = gate_summary(gdf)
+    journal.table(comp.reset_index(), "gate_composition", "dataset")
+    fam = gdf.groupby(["family", "label"]).size().unstack(fill_value=0).rename(columns={0: "non_photocard", 1: "photocard"})
+    journal.table(fam.reset_index(), "gate_family_x_label", "dataset")
+    src = gdf.groupby(["source", "label"]).size().unstack(fill_value=0).rename(columns={0: "non_photocard", 1: "photocard"})
+    journal.table(src.sort_values(list(src.columns), ascending=False).reset_index(), "gate_source_x_label", "dataset")
+    logger.info("gate dataset composition:\n" + comp.to_string())
+    P.plot_gate_composition(gdf, journal.path("dataset", "gate_composition"), show)
+
+    ds = GateDataset(gdf[gdf.split == "train"])
+    rng = np.random.default_rng(0)
+    groups = {}
+    for origin, g in ds.df.groupby("origin"):
+        groups[f"{'+' if g.label.iat[0] == 1 else '−'} {origin}"] = list(rng.choice(g.index, min(6, len(g)), replace=False))
+    P.plot_sample_grid(ds, groups, journal.path("dataset", "gate_samples"), "Gate training samples", show)
+
+    try:
+        comp_txt = comp.to_markdown()
+    except ImportError:  # tabulate not installed
+        comp_txt = "```\n" + comp.to_string() + "\n```"
+    journal.note("Gate dataset and cleaning",
+                 f"Source: photocard-or-not-dataset ({rep['n_files']} files: {rep['files_per_class']}, 1 = photocard). "
+                 f"Exact duplicates detected by MD5. {rep['conflicting_images']} images appear under BOTH labels "
+                 f"(policy: {rep['conflict_policy']}; listed in dataset/label_conflicts.csv); "
+                 f"{rep['within_class_duplicates_removed']} within-class duplicates removed; {rep['n_clean']} clean images.\n\n"
+                 "Split: images that also belong to classification-detection-dataset-v1 keep their v1 split "
+                 "(so later phases can be evaluated end-to-end on v1 test images unseen by the gate); the rest "
+                 f"use a seeded split stratified by (label, family). Split rules used: {rep.get('split_rule_counts')}.\n\n"
+                 f"Composition:\n\n{comp_txt}")
+    journal.note("Caveat: family imbalance",
+                 "Positives are dominated by the five v1 news outlets while negatives are dominated by "
+                 "facebook-phase-1 group posts, so a model could partly learn 'which collection' rather than "
+                 "'photocard or not'. Test accuracy is therefore reported per origin (label/family): the "
+                 "photocard/facebook-phase-* and non_photocard/v1-outlets cells are the informative ones.")
+    return Phase1(cfg, v1_index, gdf, out, journal, logger, device)
+
+
+# ====================================================================== training
+def tier_specs(cfg: Cfg, tier: str) -> list[dict]:
+    t = cfg.tiers[tier]
+    base = {k: v for k, v in t.items() if k != "models"}
+    specs = []
+    for m in t.models:
+        if isinstance(m, str):
+            m = {"name": m, "timm": m}
+        s = {**base, **m}
+        s.setdefault("name", s["timm"].split(".")[0])
+        specs.append(s)
+    return specs
+
+
+def _operating_threshold(spec: dict, yv, pv) -> tuple[float, str]:
+    op = spec.get("operating_point", "max_f1")
+    if op.startswith("recall@"):
+        return M.threshold_at_recall(yv, pv, float(op.split("@")[1])), op
+    if op.startswith("precision@"):
+        return M.threshold_at_precision(yv, pv, float(op.split("@")[1])), op
+    if op == "0.5":
+        return 0.5, op
+    return M.threshold_max_f1(yv, pv), "max_f1"
+
+
+def run_model(ctx: Phase1, tier: str, spec: dict) -> dict:
+    import torch
+
+    from ..models.classifiers import create_classifier, export_onnx, norm_stats, profile_model
+    from ..train.classifier import predict_proba, train_classifier
+    from ..viz.gradcam import gradcam
+
+    cfg, log = ctx.cfg, ctx.logger
+    name = spec["name"]
+    mdir = ensure(ctx.out / tier / name)
+    rdir = ensure(ctx.journal.root / "models" / tier / name)
+    show_keys = set(cfg.get_path("viz.show_per_model", []) or [])
+    if (mdir / "metrics.json").exists() and not cfg.get("force", False):
+        log.info(f"[{tier}] {name}: cached — loading metrics (set force: true to retrain)")
+        return load_json(mdir / "metrics.json")
+
+    seed_everything(cfg.get("seed", 42))
+    log.info(f"[{tier}] {name} ({spec['timm']}) img={spec['img_size']}")
+    model = create_classifier(spec["timm"], 2, pretrained=spec.get("pretrained", True),
+                              drop_rate=spec.get("drop_rate", 0.2))
+    mean, std = norm_stats(model)
+    loaders = make_loaders(ctx.gdf, spec["img_size"], mean, std, spec["batch_size"], cfg.get("num_workers", 4),
+                           aug=cfg.get("augment"), balanced_sampler=spec.get("balanced_sampler", False),
+                           seed=cfg.get("seed", 42))
+    counts = ctx.gdf[ctx.gdf.split == "train"].label.value_counts().to_dict()
+    tcfg = {**cfg.train, **{k: spec[k] for k in ("lr", "epochs", "weight_decay", "freeze_backbone_epochs",
+                                                   "monitor", "patience") if k in spec}}
+    hist = train_classifier(model, loaders, tcfg, mdir, ctx.device, log, class_counts=counts)
+    shutil.copy(mdir / "history.csv", rdir / "history.csv")
+
+    model = model.to(ctx.device)
+    yv, pv, _ = predict_proba(model, loaders["val"], ctx.device)
+    yt, pt, _ = predict_proba(model, loaders["test"], ctx.device)
+    thr, op = _operating_threshold(spec, yv, pv)
+
+    val_op, test_op = M.binary_metrics(yv, pv, thr), M.binary_metrics(yt, pt, thr)
+    test_05 = M.binary_metrics(yt, pt, 0.5)
+    ci_f1 = M.bootstrap_ci(yt, pt, thr, "f1", n=cfg.get_path("eval.bootstrap", 1000))
+    ci_rec = M.bootstrap_ci(yt, pt, thr, "recall", n=cfg.get_path("eval.bootstrap", 1000))
+    test_df = ctx.gdf[ctx.gdf.split == "test"].reset_index(drop=True)
+    val_df = ctx.gdf[ctx.gdf.split == "val"].reset_index(drop=True)
+    per_origin = M.per_group_accuracy(yt, pt, test_df.origin.to_numpy(), thr)
+    preds = pd.concat([val_df.assign(prob=pv), test_df.assign(prob=pt)])
+    preds["pred"] = (preds.prob >= thr).astype(int)
+    preds.to_csv(mdir / "predictions.csv", index=False)
+
+    # ---- figures
+    title = f"{tier} · {name}"
+    P.plot_history(hist, rdir / "history", title, "history" in show_keys)
+    P.plot_confusions({"val": val_op, "test": test_op}, rdir / "confusion", f"{title} — confusion @ {op}",
+                      show="confusion" in show_keys)
+    P.plot_roc_pr({"val": (yv, pv), "test": (yt, pt)}, rdir / "roc_pr", title, "roc_pr" in show_keys)
+    P.plot_calibration_and_scores(yt, pt, thr, rdir / "calibration", title, "calibration" in show_keys)
+    test_ds = GateDataset(test_df)
+    wrong = np.where((pt >= thr).astype(int) != yt)[0]
+    wrong = wrong[np.argsort(-np.abs(pt[wrong] - thr))]
+    P.plot_error_gallery(test_ds, wrong, pt[wrong], rdir / "errors", f"{title} — test errors ({len(wrong)})",
+                         "errors" in show_keys)
+    try:
+        rng = np.random.default_rng(0)
+        pick = []
+        for _, g in test_df.groupby("origin"):
+            pick += list(rng.choice(g.index, min(2, len(g)), replace=False))
+        pick = pick[:12]
+        tf = build_transforms(spec["img_size"], mean, std, train=False)
+        imgs = [test_ds.load_pil(i) for i in pick]
+        x = torch.stack([tf(im) for im in imgs]).to(ctx.device)
+        cams = gradcam(model, x, 1)
+        if cams is not None:
+            P.plot_cam_grid(imgs, list(cams), [f"{test_df.origin[i][:16]} p={pt[i]:.2f}" for i in pick],
+                            rdir / "gradcam", f"{title} — Grad-CAM for class 'photocard'", "gradcam" in show_keys)
+    except Exception as e:  # CAM is a nice-to-have, never fail the run on it
+        log.info(f"  grad-cam skipped: {e!r}")
+
+    # ---- efficiency
+    del loaders
+    gc.collect()
+    prof = profile_model(model, spec["img_size"], cpu_threads=tuple(cfg.get_path("eval.cpu_threads", [1, 4])),
+                         gpu=ctx.device.type == "cuda")
+    if spec.get("export_onnx", tier == "edge"):
+        prof.update(export_onnx(model, spec["img_size"], mdir / f"{name}.onnx"))
+
+    best_row = hist[hist.is_best].iloc[-1]
+    summary = {
+        "model": name, "tier": tier, "timm": spec["timm"], "img_size": spec["img_size"],
+        "epochs_run": int(hist.epoch.max()), "best_epoch": int(best_row.epoch),
+        "train_time_s": float(hist.epoch_time_s.sum()),
+        **{k: v for k, v in prof.items() if not isinstance(v, (dict, list))},
+        "operating_point": op, "threshold": thr,
+        "val_roc_auc": val_op["roc_auc"], "val_f1": val_op["f1"], "val_recall": val_op["recall"],
+        "val_log_loss": val_op["log_loss"],
+        **{f"test_{k}": v for k, v in test_op.items() if k not in ("threshold",)},
+        "test_f1_ci_lo": ci_f1[0], "test_f1_ci_hi": ci_f1[1],
+        "test_recall_ci_lo": ci_rec[0], "test_recall_ci_hi": ci_rec[1],
+        "test_f1_at_0.5": test_05["f1"], "test_acc_at_0.5": test_05["accuracy"],
+    }
+    full = {"summary": summary, "val": val_op, "test": test_op, "test_at_0.5": test_05,
+            "test_per_origin": per_origin, "profile": prof, "spec": spec}
+    save_json(full, mdir / "metrics.json")
+    save_json(full, rdir / "metrics.json")
+    log.info(f"  -> test@{op}: acc {test_op['accuracy']:.4f} f1 {test_op['f1']:.4f} recall {test_op['recall']:.4f} "
+             f"spec {test_op['specificity']:.4f} auc {test_op['roc_auc']:.4f} | cpu1 {prof['cpu1_median_ms']:.1f} ms "
+             f"| {prof['params_M']:.2f} M params")
+
+    del model
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    return full
+
+
+def run_tier(ctx: Phase1, tier: str, only: list[str] | None = None) -> pd.DataFrame:
+    """Train + evaluate every candidate of a tier. A failing model is logged and skipped."""
+    rows = []
+    for spec in tier_specs(ctx.cfg, tier):
+        if only and spec["name"] not in only:
+            continue
+        try:
+            res = run_model(ctx, tier, spec)
+            ctx.results[(tier, spec["name"])] = res
+            rows.append(res["summary"])
+        except Exception as e:
+            import traceback
+
+            ctx.logger.error(f"[{tier}] {spec['name']} FAILED: {e!r}\n{traceback.format_exc()}")
+            save_json({"error": repr(e), "traceback": traceback.format_exc()}, ctx.out / tier / spec["name"] / "error.json")
+    return pd.DataFrame(rows)
+
+
+# ====================================================================== comparison
+def load_tier(ctx: Phase1, tier: str) -> pd.DataFrame:
+    rows = []
+    for spec in tier_specs(ctx.cfg, tier):
+        f = ctx.out / tier / spec["name"] / "metrics.json"
+        if f.exists():
+            rows.append(load_json(f)["summary"])
+    return pd.DataFrame(rows)
+
+
+def select_auto(df: pd.DataFrame, sel: dict) -> tuple[str, str]:
+    """Pick on VALIDATION metrics only (no test-set selection bias):
+    keep models within ``tolerance`` of the best ``metric``; among them take the cheapest
+    by ``cost`` (lower is better). Ties broken by val_log_loss."""
+    metric, tol, cost = sel.get("metric", "val_roc_auc"), sel.get("tolerance", 0.005), sel.get("cost", "cpu1_median_ms")
+    best = df[metric].max()
+    pool = df[df[metric] >= best - tol].sort_values([cost, "val_log_loss"])
+    pick = pool.iloc[0].model
+    why = (f"{metric} within {tol} of best ({best:.4f}): {', '.join(pool.model)}; "
+           f"lowest {cost} -> {pick}")
+    return pick, why
+
+
+COMPARE_COLS = ["model", "img_size", "params_M", "gflops", "size_mb_fp32", "cpu1_median_ms", "cpu4_median_ms",
+                "gpu_imgs_per_s", "onnx_mb", "epochs_run", "best_epoch", "train_time_s", "operating_point", "threshold",
+                "val_roc_auc", "val_f1", "val_log_loss", "test_accuracy", "test_balanced_accuracy", "test_precision",
+                "test_recall", "test_specificity", "test_f1", "test_f1_ci_lo", "test_f1_ci_hi", "test_mcc",
+                "test_roc_auc", "test_pr_auc", "test_ece", "test_brier", "test_fp", "test_fn"]
+
+
+def compare(ctx: Phase1, tier: str, show: bool = True) -> pd.DataFrame:
+    df = load_tier(ctx, tier)
+    if df.empty:
+        ctx.logger.info(f"[{tier}] nothing trained yet")
+        return df
+    sel = ctx.cfg.tiers[tier].get("selection", {})
+    pick, why = select_auto(df, sel)
+    ctx.logger.info(f"[{tier}] auto-selection suggestion: {why}")
+    J, fig = ctx.journal, ctx.journal.root / "figures"
+    board = df[[c for c in COMPARE_COLS if c in df]].sort_values(sel.get("metric", "val_roc_auc"), ascending=False)
+    J.table(board, f"{tier}_leaderboard")
+
+    P.plot_metric_bars(df, ["test_f1", "test_recall", "test_specificity", "test_roc_auc"], fig / f"{tier}_metrics",
+                       f"{tier} gate — test metrics @ operating point", highlight=pick, show=show)
+    P.plot_metric_bars(df, ["cpu1_median_ms", "params_M", "size_mb_fp32", "train_time_s"], fig / f"{tier}_cost",
+                       f"{tier} gate — cost (lower is better)", highlight=pick, show=show)
+    P.plot_pareto(df, "cpu1_median_ms", "val_roc_auc", fig / f"{tier}_pareto_latency_valauc",
+                  f"{tier}: CPU latency (1 thread) vs val ROC-AUC", highlight=pick, show=show)
+    P.plot_pareto(df, "params_M", "test_f1", fig / f"{tier}_pareto_params_testf1",
+                  f"{tier}: parameters vs test F1", highlight=pick, show=show)
+
+    hists, curves, origin_rows, preds = {}, {}, {}, {}
+    for m in df.model:
+        mdir = ctx.out / tier / m
+        if (mdir / "history.csv").exists():
+            hists[m] = pd.read_csv(mdir / "history.csv")
+        if (mdir / "predictions.csv").exists():
+            pr = pd.read_csv(mdir / "predictions.csv")
+            t = pr[pr.split == "test"]
+            curves[m] = (t.label.to_numpy(), t.prob.to_numpy())
+            preds[m] = t
+        po = load_json(mdir / "metrics.json").get("test_per_origin", {})
+        origin_rows[m] = {k: v["accuracy"] for k, v in po.items()}
+    if hists:  # every epoch of every model in one table (for the paper's appendix / re-plotting)
+        J.table(pd.concat([h.assign(model=m) for m, h in hists.items()], ignore_index=True), f"{tier}_all_histories")
+    P.plot_curve_overlay(hists, ["val_loss", "val_roc_auc", "val_f1"], fig / f"{tier}_val_curves",
+                         f"{tier} gate — validation curves, all candidates", show=show)
+    P.plot_roc_pr(curves, fig / f"{tier}_roc_pr_test", f"{tier} gate — test ROC / PR, all candidates", show=show)
+    ot = pd.DataFrame(origin_rows).T
+    if not ot.empty:
+        J.table(ot.reset_index(names="model"), f"{tier}_test_accuracy_per_origin")
+        P.plot_group_heatmap(ot, fig / f"{tier}_per_origin_accuracy", f"{tier} gate — test accuracy per sample origin",
+                             show=show)
+
+    # McNemar: every model vs the suggested pick
+    if pick in preds:
+        ref = preds[pick]
+        rows = []
+        for m, t in preds.items():
+            if m == pick:
+                continue
+            r = M.mcnemar(ref.label.to_numpy(), ref.pred.to_numpy(), t.pred.to_numpy())
+            rows.append({"model_a": pick, "model_b": m, **r})
+        if rows:
+            J.table(pd.DataFrame(rows), f"{tier}_mcnemar_vs_{pick}")
+
+    J.json({"suggested": pick, "reason": why, "rule": sel}, f"{tier}_auto_selection", "tables")
+    J.write_index("Phase 1 — A1/A2 photocard gates")
+    if show:
+        try:
+            from IPython.display import display
+
+            display(board.round(4))
+        except Exception:
+            pass
+    return board
+
+
+# ====================================================================== finalize
+def finalize(ctx: Phase1, edge: str | None = "auto", server: str | None = "auto", show: bool = True) -> dict:
+    """Freeze the chosen model per tier (name, or "auto" = suggestion from compare()).
+
+    Copies weights/ONNX to outputs/<phase>/final/, the chosen model's figures to
+    research/<phase>/final/<tier>/ and writes research/<phase>/selection.json.
+    """
+    chosen = {}
+    for tier, choice in (("edge", edge), ("server", server)):
+        if not choice:
+            continue
+        df = load_tier(ctx, tier)
+        if df.empty:
+            continue
+        if choice == "auto":
+            name, why = select_auto(df, ctx.cfg.tiers[tier].get("selection", {}))
+        else:
+            if choice not in set(df.model):
+                raise ValueError(f"{choice!r} not trained for {tier}; available: {list(df.model)}")
+            name, why = choice, "manual choice"
+        src = ctx.out / tier / name
+        fdir = ensure(ctx.out / "final" / tier)
+        shutil.copy(src / "best.pt", fdir / f"{name}.pt")
+        for onnx in src.glob("*.onnx"):
+            shutil.copy(onnx, fdir / onnx.name)
+        rsrc = ctx.journal.root / "models" / tier / name
+        rdst = ensure(ctx.journal.root / "final" / tier)
+        for f in rsrc.glob("*"):
+            shutil.copy(f, rdst / f.name)
+        summ = df[df.model == name].iloc[0].to_dict()
+        chosen[tier] = {"model": name, "reason": why, "summary": summ}
+        ctx.logger.info(f"[{tier}] FINAL = {name} ({why})")
+        if show:
+            try:
+                from IPython.display import Image, Markdown, display
+
+                display(Markdown(f"### {tier.upper()} gate — final model: `{name}`\n\n_{why}_"))
+                keys = ["model", "params_M", "cpu1_median_ms", "threshold", "test_accuracy", "test_precision",
+                        "test_recall", "test_specificity", "test_f1", "test_roc_auc"]
+                display(pd.DataFrame([{k: summ.get(k) for k in keys}]).round(4))
+                for fig_name in ("history", "confusion", "roc_pr", "calibration", "gradcam", "errors"):
+                    p = rdst / f"{fig_name}.png"
+                    if p.exists():
+                        display(Image(filename=str(p)))
+            except ImportError:
+                pass
+    save_json(chosen, ctx.journal.root / "selection.json")
+    if chosen:
+        rows = [{"tier": t, **{k: v["summary"].get(k) for k in COMPARE_COLS if k in v["summary"]}} for t, v in chosen.items()]
+        ctx.journal.table(pd.DataFrame(rows), "final_models")
+    ctx.journal.write_index("Phase 1 — A1/A2 photocard gates",
+                            "Edge (A1) and server (A2) gates deciding whether an input image is a news photocard. "
+                            "See NOTES.md for methodological decisions and caveats; selection.json for the final pick.")
+    return chosen
+
+
+# ====================================================================== download
+def package(ctx: Phase1, include_weights: bool = True) -> dict:
+    """Zip research/ + outputs/ of this run (results zip + weights zip) and show download links."""
+    from ..report.export import package_outputs
+
+    ctx.journal.write_index("Phase 1 — A1/A2 photocard gates")
+    return package_outputs(ctx.out.name, include_weights=include_weights)

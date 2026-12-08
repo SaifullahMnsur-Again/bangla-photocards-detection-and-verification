@@ -1,0 +1,43 @@
+# Project rules for Claude
+
+Research project: verify news photocards — (1) is it a photocard, (2) is the card real or fake,
+(3) is the news in it real or fake. Full plan: [PLAN.md](PLAN.md). Built phase by phase.
+
+## Architecture (do not break)
+- ALL logic lives in the package `src/pcv/` (data, models, train, eval, viz, report, phases).
+  - `pcv/data/photocards.py` — shared dataset index (metadata.csv + YOLO labels). Used by every phase.
+  - `pcv/phases/phaseN_*.py` — one orchestrator per phase: `prepare / run_* / compare / finalize`.
+- `phases/phaseN_*/` holds that phase's THIN notebook + `config.yaml` (+ README).
+  Notebook = bootstrap cell + config cell + a few function calls. Never put functions, classes
+  or loops (beyond the bootstrap) in a notebook. New logic → a module, then call it.
+- Experiment settings go in the phase `config.yaml` or as `overrides={...}` in the config cell.
+- Paths: always use `pcv.paths` (`INPUT_DIR`, `WORKING_DIR`, `OUTPUT_DIR`, `RESEARCH_DIR`, `find_input`).
+  Never hardcode `/kaggle/...` in modules.
+- `outputs/<phase>/` = heavy artefacts (checkpoints, predictions, logs). Git-ignored.
+- `research/<phase>/` = curated paper material (tables csv/md/tex, figures png/pdf, metrics json,
+  NOTES.md with methodological decisions). Committed. Everything the journal paper needs goes here.
+- Dependencies: only libraries preinstalled on Kaggle (torch, timm, torchvision, sklearn, pandas,
+  matplotlib, yaml). Extras are `pip install`ed in the notebook bootstrap cell (internet on).
+
+## Research rules
+- Thresholds and model selection use VALIDATION metrics; TEST is reported, never optimised on.
+- Every model run writes `history.csv` + `metrics.json` + figures; comparisons write leaderboards.
+- Runs are cached: a model with existing `metrics.json` is skipped unless `force: true`.
+- `is_fake` in metadata.csv is fully determined by the source outlet (confound) — phase 3 must
+  evaluate leave-one-source-out, not only the random split.
+- Figures use `pcv.viz.style` (fixed categorical palette order, no dual axes, direct labels).
+
+## Workflow
+- Nothing is run on the user's PC. The user runs notebooks on Kaggle (T4×2) and reports back.
+  Claude writes code only; be extra careful since it is not executed locally.
+- This folder is the git repo (public GitHub: SaifullahMnsur-Again/bangla-photocards-detection-and-verification).
+  The Kaggle notebook clones `main` on every run, so code must be pushed before a run (see KAGGLE.md).
+- Phase 1 uses only `photocard-or-not-dataset`; v1 split alignment comes from `phases/phase1_gate/v1_split.csv`.
+1. Edit modules in `src/pcv/`, commit, push.
+2. User runs the phase notebook on Kaggle (only the image dataset is attached).
+3. User downloads `/kaggle/working/research/<phase>` into `research/<phase>`, commits, shares
+   results / tracebacks (`outputs/<phase>/run.log`, `*/error.json`).
+
+## Notes
+- GPU quota is limited (~30 h/week). While debugging use `data.debug_fraction` and few epochs.
+- Never print or commit API tokens.

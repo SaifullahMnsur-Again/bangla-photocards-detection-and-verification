@@ -1,0 +1,28 @@
+# data & heavy artefacts
+dataset/
+outputs/
+*.pt
+*.pth
+*.onnx
+*.ckpt
+.cache/
+
+# python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+*.egg-info/
+
+# notebooks
+.ipynb_checkpoints/
+
+# secrets
+kaggle.json
+.env
+.claude/settings.local.json
+
+# kaggle run leftovers / debug runs
+downloads/
+research/*_debug/
+*.zip
