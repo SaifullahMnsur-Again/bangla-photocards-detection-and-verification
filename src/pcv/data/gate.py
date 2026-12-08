@@ -58,6 +58,40 @@ def _md5(path: Path) -> str:
     return h.hexdigest()
 
 
+def hash_files(paths: list[str], cache_dir: Path | None = None, workers: int = 32, log=print) -> list[str]:
+    """MD5 of many files, read in parallel threads (I/O bound: Kaggle's input disk is slow sequentially).
+    Results are cached by (path, size, mtime) so a re-run in the same session is instant."""
+    import json
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+
+    keys = []
+    for p in paths:
+        st = os.stat(p)
+        keys.append(f"{p}|{st.st_size}|{int(st.st_mtime)}")
+    cache_f = None
+    known: dict = {}
+    if cache_dir is not None:
+        digest = hashlib.md5(chr(10).join(keys).encode()).hexdigest()[:16]
+        cache_f = Path(cache_dir) / f"md5_{digest}.json"
+        if cache_f.exists():
+            known = json.loads(cache_f.read_text())
+    todo = [i for i, k in enumerate(keys) if k not in known]
+    if todo:
+        from ..train.classifier import progress
+
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            for i, h in zip(todo, progress(ex.map(lambda i: _md5(Path(paths[i])), todo), "md5 (duplicate check)",
+                                           len(todo), "auto", leave=True)):
+                known[keys[i]] = h
+        if cache_f is not None:
+            cache_f.parent.mkdir(parents=True, exist_ok=True)
+            cache_f.write_text(json.dumps(known))
+    else:
+        log(f"[gate] md5 cache hit ({len(keys)} files)")
+    return [known[k] for k in keys]
+
+
 def _hash_split(s: str, seed: int, ratios=(0.7, 0.15, 0.15)) -> str:
     u = int(hashlib.md5(f"{seed}:{s}".encode()).hexdigest()[:8], 16) / 0xFFFFFFFF
     return "train" if u < ratios[0] else "val" if u < ratios[0] + ratios[1] else "test"
@@ -84,7 +118,8 @@ def resolve_photocard_or_not(dcfg: dict) -> Path:
     return find_input(dirs, hint=dcfg.get("root_hint"))
 
 
-def scan_photocard_or_not(root: Path, dcfg: dict, log=print) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
+def scan_photocard_or_not(root: Path, dcfg: dict, log=print, cache_dir: Path | None = None
+                          ) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
     """Returns (clean samples, conflicts table, cleaning report)."""
     class_dirs = dcfg.get("class_dirs", {"news_photocard": 1, "non_photocard": 0})
     rows = []
@@ -97,7 +132,7 @@ def scan_photocard_or_not(root: Path, dcfg: dict, log=print) -> tuple[pd.DataFra
     rep = {"root": str(root), "n_files": int(len(df)), "files_per_class": df.label.value_counts().to_dict()}
 
     if dcfg.get("dedup", True):
-        df["group"] = [_md5(Path(p)) for p in df.path]
+        df["group"] = hash_files(df.path.tolist(), cache_dir, log=log)
     else:
         df["group"] = df["name"]
     labels_per_group = df.groupby("group").label.nunique()
@@ -139,13 +174,13 @@ def assign_splits(df: pd.DataFrame, ratios, seed: int) -> pd.DataFrame:
 
 # ---------------------------------------------------------------- builder
 def build_gate_index(dcfg: dict, po_root: Path, seed: int = 42, logger=None,
-                     v1_index: pd.DataFrame | None = None) -> tuple[pd.DataFrame, dict, pd.DataFrame]:
+                     v1_index: pd.DataFrame | None = None, cache_dir: Path | None = None) -> tuple[pd.DataFrame, dict, pd.DataFrame]:
     """Returns (gate samples, report, label-conflict table).
 
     v1_index: full v1 index with boxes — only needed for the inner_photo extra.
     """
     log = logger.info if logger else print
-    df, conflicts, rep = scan_photocard_or_not(po_root, dcfg, log)
+    df, conflicts, rep = scan_photocard_or_not(po_root, dcfg, log, cache_dir)
     df = assign_splits(df, tuple(dcfg.get("split_ratios", (0.7, 0.15, 0.15))), seed)
     df["origin"] = np.where(df.label == 1, "photocard/", "non_photocard/") + df.family
     for c in ("x1", "y1", "x2", "y2"):
@@ -194,7 +229,10 @@ def build_gate_index(dcfg: dict, po_root: Path, seed: int = 42, logger=None,
     g = pd.concat(recs, ignore_index=True)
     frac = dcfg.get("debug_fraction")
     if frac and frac < 1:
-        g = g.groupby(["split", "label"], group_keys=False).apply(lambda x: x.sample(frac=frac, random_state=seed))
+        # sample within every (split, origin) cell so small groups survive the debug subset
+        g = pd.concat([x.sample(n=max(1, int(round(frac * len(x)))), random_state=seed)
+                       for _, x in g.groupby(["split", "origin"], sort=True)])
+        log(f"[gate] DEBUG subset: data.debug_fraction={frac} -> {len(g)} samples (remove it for the full run)")
     g = g.reset_index(drop=True)
     rep["final_counts"] = {f"{s}|{l}": int(n) for (s, l), n in g.groupby(["split", "label"]).size().items()}
     return g, rep, conflicts

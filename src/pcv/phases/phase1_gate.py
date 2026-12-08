@@ -98,7 +98,7 @@ def prepare(cfg: Cfg) -> Phase1:
             logger.warning("v1_inner_photo enabled but v1 dataset not attached — extra skipped")
 
     gdf, rep, conflicts = build_gate_index(dcfg, po_root, seed=cfg.get("seed", 42), logger=logger,
-                                           v1_index=v1_index)
+                                           v1_index=v1_index, cache_dir=CACHE_DIR)
     gdf.to_csv(out / "gate_index.csv", index=False)
     journal.json(rep, "gate_dataset_report", "dataset")
     if len(conflicts):
