@@ -7,7 +7,7 @@ Notebook flow (each step is one call):
     p1.compare(ctx, "edge")            # leaderboard, Pareto, overlays, McNemar
     p1.run_tier(ctx, "server")
     p1.compare(ctx, "server")
-    p1.finalize(ctx, edge="auto", server="auto")   # or a model name chosen manually
+    p1.finalize(ctx, edge="preferred", server="preferred")   # config choice | "auto" | a model name
 
 Re-running is cheap: a model whose metrics.json already exists is loaded, not
 retrained (set ``force: true`` in the config to retrain).
@@ -34,6 +34,7 @@ from ..utils import get_device, get_logger, load_json, save_json, seed_everythin
 from ..viz import plots as P
 
 TIERS = ("edge", "server")
+INFERENCE_VERSION = 2  # bump to re-run inference benchmarks on cached models
 
 
 @dataclass
@@ -86,6 +87,9 @@ def prepare(cfg: Cfg) -> Phase1:
     journal.environment()
     save_config(cfg, journal.root / "config_resolved.yaml")
     show = cfg.get_path("viz.show_dataset", True)
+    from ..viz import panels as _panels
+
+    _panels.configure(groups=cfg.get_path("viz.panel_groups", [1, 2, 3, 4]), pdf=cfg.get_path("viz.pdf", True))
 
     dcfg = cfg.data
     po_root = resolve_photocard_or_not(dcfg)
@@ -114,7 +118,8 @@ def prepare(cfg: Cfg) -> Phase1:
     rng = np.random.default_rng(0)
     groups = {}
     for origin, g in ds.df.groupby("origin"):
-        groups[f"{'+' if g.label.iat[0] == 1 else '−'} {origin}"] = list(rng.choice(g.index, min(6, len(g)), replace=False))
+        groups[f"{'+' if g.label.iat[0] == 1 else '−'} {origin}"] = list(
+            rng.choice(g.index, min(int(cfg.get_path("viz.samples_per_class", 8)), len(g)), replace=False))
     P.plot_sample_grid(ds, groups, journal.path("dataset", "gate_samples"), "Gate training samples", show)
 
     try:
@@ -304,34 +309,85 @@ def run_model(ctx: Phase1, tier: str, spec: dict, pos: str = "", device=None) ->
     return full
 
 
+def _eval_sample(ctx: Phase1, spec: dict, mean, std, n: int = 128):
+    """Up to n real TEST images as a normalised CPU tensor (for ONNX agreement checks)."""
+    import torch
+    import torch.nn.functional as F
+
+    if ctx.cache is None:
+        return None
+    idx = np.where(ctx.gdf.split.to_numpy() == "test")[0][:n]
+    x = torch.from_numpy(ctx.cache[idx]).permute(0, 3, 1, 2).float().div_(255)
+    s = spec["img_size"]
+    if x.shape[-1] != s:
+        x = F.interpolate(x, size=(s, s), mode="bilinear", antialias=True, align_corners=False)
+    return (x - torch.tensor(mean).view(1, 3, 1, 1)) / torch.tensor(std).view(1, 3, 1, 1)
+
+
 def profile_run(ctx: Phase1, tier: str, spec: dict) -> dict | None:
-    """Params / FLOPs / CPU latency / GPU throughput / ONNX for a trained model — run alone so the
-    numbers are not disturbed by concurrent training. Merged into metrics.json."""
+    """Efficiency + inference statistics for a trained model, run ALONE after training so numbers are
+    not disturbed: params/FLOPs/size, GPU latency+throughput (fp32/fp16, several batch sizes), CPU
+    latency/throughput/memory/load time in an isolated process, ONNX fp32/int8, device impact, UX verdict.
+    Merged into metrics.json (summary + profile)."""
     import torch
 
-    from ..models.classifiers import create_classifier, export_onnx, profile_model
+    from ..eval import inference as I
+    from ..models.classifiers import count_flops, count_params, create_classifier, norm_stats, state_dict_size_mb
 
     cfg, log, name = ctx.cfg, ctx.logger, spec["name"]
+    icfg = cfg.get("inference", {}) or {}
     mdir, rdir = ctx.out / tier / name, ctx.journal.root / "models" / tier / name
     if not (mdir / "metrics.json").exists():
         return None
     full = load_json(mdir / "metrics.json")
-    if full.get("profile") and not cfg.get("force", False):
+    if full.get("profile", {}).get("inference_version") == INFERENCE_VERSION and not cfg.get("force", False):
         return full
-    model = create_classifier(spec["timm"], 2, pretrained=False, drop_rate=spec.get("drop_rate", 0.2))
+    img = spec["img_size"]
+    model = create_classifier(spec["timm"], 2, pretrained=False, drop_rate=0.0)
     model.load_state_dict(torch.load(mdir / "best.pt", map_location="cpu"))
-    prof = profile_model(model, spec["img_size"], cpu_threads=tuple(cfg.get_path("eval.cpu_threads", [1, 4])),
-                         gpu=torch.cuda.is_available())
+    model.eval()
+    mean, std = norm_stats(model)
+    prof = {"inference_version": INFERENCE_VERSION, **count_params(model), "size_mb_fp32": state_dict_size_mb(model),
+            "gflops": count_flops(model, img), "img_size": img}
+    log.info(f"  [{name}] inference benchmarks: GPU ...")
+    prof.update(I.gpu_stats(model, img, tuple(icfg.get("gpu_batch_sizes", [1, 8, 32, 64])),
+                            runs=int(icfg.get("gpu_runs", 30))))
+    log.info(f"  [{name}] inference benchmarks: CPU (isolated process) ...")
+    prof.update(I.cpu_stats(spec["timm"], mdir / "best.pt", img, tuple(icfg.get("cpu_threads", [1, 2, 4])),
+                            runs=int(icfg.get("cpu_runs", 50))))
     if spec.get("export_onnx", tier == "edge"):
-        prof.update(export_onnx(model, spec["img_size"], mdir / f"{name}.onnx"))
+        log.info(f"  [{name}] inference benchmarks: ONNX fp32/int8 ...")
+        prof.update(I.onnx_stats(model, img, mdir, name, _eval_sample(ctx, spec, mean, std),
+                                 int8=bool(icfg.get("onnx_int8", True))))
+    if tier in (icfg.get("device_impact_tiers", ["edge", "server"]) or []):
+        log.info(f"  [{name}] device-impact test (simulated user app) ...")
+        prof.update(I.device_impact(spec["timm"], mdir / "best.pt", img,
+                                    duration=float(icfg.get("impact_duration_s", 4)),
+                                    interval_ms=float(icfg.get("impact_interval_ms", 1000))))
+    prof.update(I.ux_verdict(prof))
     full["profile"] = prof
     full["summary"].update({k: v for k, v in prof.items() if not isinstance(v, (dict, list))})
     save_json(full, mdir / "metrics.json")
     ensure(rdir)
     save_json(full, rdir / "metrics.json")
-    log.info(f"  [{name}] profile: {prof['params_M']:.2f} M params | {prof.get('gflops') or float('nan'):.2f} GFLOPs | "
-             f"cpu1 {prof['cpu1_median_ms']:.1f} ms | gpu {prof.get('gpu_imgs_per_s') or 0:.0f} img/s"
-             + (f" | onnx {prof['onnx_mb']:.1f} MB" if "onnx_mb" in prof else ""))
+
+    def f(k, fmt="{:.1f}"):
+        v = prof.get(k)
+        return fmt.format(v) if isinstance(v, (int, float)) and v == v else "–"
+
+    log.info(f"  [{name}] {f('params_M', '{:.2f}')} M params | {f('gflops', '{:.2f}')} GFLOPs | "
+             f"GPU bs1 {f('gpu_fp16_bs1_ms', '{:.2f}')} ms, {f('gpu_imgs_per_s', '{:.0f}')} img/s | "
+             f"CPU 1t {f('cpu1_median_ms')} ms (p90 {f('cpu1_p90_ms')}), 4t {f('cpu4_median_ms')} ms | "
+             f"RAM {f('cpu_infer_rss_mb', '{:.0f}')} MB | load {f('cpu_load_s', '{:.2f}')} s"
+             + (f" | ONNX {f('onnx_mb')} MB / int8 {f('onnx_int8_mb')} MB {f('onnx_int8_cpu1_median_ms')} ms"
+                if "onnx_mb" in prof else ""))
+    if "ux_summary" in prof:
+        log.info(f"  [{name}] device impact: user app slowdown {f('impact_user_slowdown_same_core_1hz_pct')}% at 1 img/s "
+                 f"(same core), {f('impact_user_slowdown_same_core_cont_pct')}% continuous, "
+                 f"{f('impact_user_slowdown_other_core_cont_pct')}% on another core -> {prof['ux_summary']}")
+    for k in ("cpu_error", "impact_error", "onnx_error", "onnx_int8_error"):
+        if k in prof:
+            log.warning(f"  [{name}] {k}: {prof[k]}")
     del model
     gc.collect()
     return full
@@ -446,16 +502,30 @@ def compare(ctx: Phase1, tier: str, show: bool = True) -> pd.DataFrame:
         ctx.logger.info(f"[{tier}] nothing trained yet")
         return df
     sel = ctx.cfg.tiers[tier].get("selection", {})
-    pick, why = select_auto(df, sel)
+    auto_pick, why = select_auto(df, sel)
     ctx.logger.info(f"[{tier}] auto-selection suggestion: {why}")
+    preferred = ctx.cfg.tiers[tier].get("preferred")
+    pick = preferred if preferred in set(df.model) else auto_pick  # model highlighted in every figure
+    if preferred:
+        ctx.logger.info(f"[{tier}] preferred model (config): {preferred}"
+                        + ("" if preferred in set(df.model) else " — NOT trained, highlighting auto pick"))
     J, fig = ctx.journal, ctx.journal.root / "figures"
     board = df[[c for c in COMPARE_COLS if c in df]].sort_values(sel.get("metric", "val_roc_auc"), ascending=False)
     J.table(board, f"{tier}_leaderboard")
+    inf_cols = ["model"] + [c for c in df.columns if c.startswith(("gpu_", "cpu", "onnx_", "host_")) and
+                            not c.endswith(("_error", "_path")) and c != "gpu_name"]
+    inf = df[inf_cols]
+    J.table(inf.sort_values("cpu1_median_ms", na_position="last") if "cpu1_median_ms" in inf else inf,
+            f"{tier}_inference")
+    imp_cols = ["model"] + [c for c in df.columns if c.startswith(("impact_", "ux_"))]
+    if len(imp_cols) > 1:
+        J.table(df[imp_cols].sort_values("model"), f"{tier}_device_impact")
 
     P.plot_metric_bars(df, ["test_f1", "test_recall", "test_specificity", "test_roc_auc"], fig / f"{tier}_metrics",
                        f"{tier} gate — test metrics @ operating point", highlight=pick, show=show)
     P.plot_metric_bars(df, ["cpu1_median_ms", "params_M", "size_mb_fp32", "train_time_s"], fig / f"{tier}_cost",
                        f"{tier} gate — cost (lower is better)", highlight=pick, show=show)
+    P.plot_inference(df, fig / f"{tier}_inference", f"{tier} gate — inference statistics", highlight=pick, show=show)
     P.plot_pareto(df, "cpu1_median_ms", "val_roc_auc", fig / f"{tier}_pareto_latency_valauc",
                   f"{tier}: CPU latency (1 thread) vs val ROC-AUC", highlight=pick, show=show)
     P.plot_pareto(df, "params_M", "test_f1", fig / f"{tier}_pareto_params_testf1",
@@ -484,7 +554,7 @@ def compare(ctx: Phase1, tier: str, show: bool = True) -> pd.DataFrame:
         P.plot_group_heatmap(ot, fig / f"{tier}_per_class_accuracy", f"{tier} gate — test accuracy per class",
                              show=show)
 
-    # McNemar: every model vs the suggested pick
+    # McNemar: every model vs the highlighted model (preferred, else the auto suggestion)
     if pick in preds:
         ref = preds[pick]
         rows = []
@@ -496,7 +566,8 @@ def compare(ctx: Phase1, tier: str, show: bool = True) -> pd.DataFrame:
         if rows:
             J.table(pd.DataFrame(rows), f"{tier}_mcnemar_vs_{pick}")
 
-    J.json({"suggested": pick, "reason": why, "rule": sel}, f"{tier}_auto_selection", "tables")
+    J.json({"suggested": auto_pick, "reason": why, "rule": sel, "preferred": preferred,
+            "highlighted": pick}, f"{tier}_auto_selection", "tables")
     J.write_index("Phase 1 — A1/A2 photocard gates")
     if show:
         try:
@@ -509,8 +580,9 @@ def compare(ctx: Phase1, tier: str, show: bool = True) -> pd.DataFrame:
 
 
 # ====================================================================== finalize
-def finalize(ctx: Phase1, edge: str | None = "auto", server: str | None = "auto", show: bool = True) -> dict:
-    """Freeze the chosen model per tier (name, or "auto" = suggestion from compare()).
+def finalize(ctx: Phase1, edge: str | None = "preferred", server: str | None = "preferred", show: bool = True) -> dict:
+    """Freeze the chosen model per tier: a model name, "preferred" (tiers.<tier>.preferred in config,
+    falls back to auto) or "auto" (suggestion from compare(), chosen on validation metrics).
 
     Copies weights/ONNX to outputs/<phase>/final/, the chosen model's figures to
     research/<phase>/final/<tier>/ and writes research/<phase>/selection.json.
@@ -522,7 +594,11 @@ def finalize(ctx: Phase1, edge: str | None = "auto", server: str | None = "auto"
         df = load_tier(ctx, tier)
         if df.empty:
             continue
-        if choice == "auto":
+        pref = ctx.cfg.tiers[tier].get("preferred")
+        if choice == "preferred" and pref in set(df.model):
+            auto_name, auto_why = select_auto(df, ctx.cfg.tiers[tier].get("selection", {}))
+            name, why = pref, f"preferred (config); validation auto-suggestion was {auto_name}: {auto_why}"
+        elif choice in ("auto", "preferred"):
             name, why = select_auto(df, ctx.cfg.tiers[tier].get("selection", {}))
         else:
             if choice not in set(df.model):
@@ -535,8 +611,9 @@ def finalize(ctx: Phase1, edge: str | None = "auto", server: str | None = "auto"
             shutil.copy(onnx, fdir / onnx.name)
         rsrc = ctx.journal.root / "models" / tier / name
         rdst = ensure(ctx.journal.root / "final" / tier)
-        for f in rsrc.glob("*"):
-            shutil.copy(f, rdst / f.name)
+        if rdst.exists():
+            shutil.rmtree(rdst)  # a previous pick must not leave its figures behind
+        shutil.copytree(rsrc, rdst)
         summ = df[df.model == name].iloc[0].to_dict()
         chosen[tier] = {"model": name, "reason": why, "summary": summ}
         ctx.logger.info(f"[{tier}] FINAL = {name} ({why})")
@@ -545,9 +622,15 @@ def finalize(ctx: Phase1, edge: str | None = "auto", server: str | None = "auto"
                 from IPython.display import Image, Markdown, display
 
                 display(Markdown(f"### {tier.upper()} gate — final model: `{name}`\n\n_{why}_"))
-                keys = ["model", "params_M", "cpu1_median_ms", "threshold", "test_accuracy", "test_precision",
+                keys = ["model", "params_M", "gflops", "threshold", "test_accuracy", "test_precision",
                         "test_recall", "test_specificity", "test_f1", "test_roc_auc"]
                 display(pd.DataFrame([{k: summ.get(k) for k in keys}]).round(4))
+                ikeys = ["cpu1_median_ms", "cpu1_p90_ms", "cpu4_median_ms", "cpu_infer_rss_mb", "cpu_load_s",
+                         "gpu_fp16_bs1_ms", "gpu_imgs_per_s", "onnx_mb", "onnx_int8_mb", "onnx_int8_cpu1_median_ms",
+                         "impact_user_slowdown_same_core_1hz_pct", "impact_user_slowdown_same_core_cont_pct",
+                         "impact_user_slowdown_other_core_cont_pct", "ux_summary"]
+                display(pd.DataFrame([{k: summ.get(k) for k in ikeys if k in summ}]).round(3).T.rename(
+                    columns={0: "inference"}))
                 for fig_name in ("history", "confusion", "roc_pr", "calibration", "gradcam", "errors"):
                     p = rdst / f"{fig_name}.png"
                     if p.exists():
@@ -558,6 +641,11 @@ def finalize(ctx: Phase1, edge: str | None = "auto", server: str | None = "auto"
     if chosen:
         rows = [{"tier": t, **{k: v["summary"].get(k) for k in COMPARE_COLS if k in v["summary"]}} for t, v in chosen.items()]
         ctx.journal.table(pd.DataFrame(rows), "final_models")
+    for t in chosen:
+        if (ctx.journal.root / "figures").exists():
+            ensure(ctx.journal.root / "final" / t / "comparison")
+            for fp in (ctx.journal.root / "figures").glob(f"{t}_*"):
+                shutil.copy(fp, ctx.journal.root / "final" / t / "comparison" / fp.name)
     ctx.journal.write_index("Phase 1 — A1/A2 photocard gates",
                             "Edge (A1) and server (A2) gates deciding whether an input image is a news photocard. "
                             "See NOTES.md for methodological decisions and caveats; selection.json for the final pick.")

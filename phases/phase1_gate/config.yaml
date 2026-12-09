@@ -13,7 +13,7 @@ data:
   class_dirs: {news_photocard: 1, non_photocard: 0}
   dedup: true                      # MD5: exact duplicates collapse to one sample
   conflict_policy: drop            # same image in both folders: drop | positive | negative
-  # Split: seeded, stratified by (label, family)
+  # Split: seeded, stratified by label
   split_ratios: [0.7, 0.15, 0.15]
   v1_root_hint: classification-detection-dataset-v1   # only used by extras.v1_inner_photo (off)
   debug_fraction: null             # e.g. 0.15 for a quick debug run
@@ -32,7 +32,7 @@ data:
 compute:                        # squeeze the 2×T4 + 4 vCPU Kaggle box
   gpu_pipeline: true            # decode every image ONCE (parallel, JPEG draft) into a RAM cache, copy to each GPU,
                                 # batch + augment on the GPU -> no CPU data-loading bottleneck. false = CPU DataLoader
-  cache_size: 320               # cached image side (px); >= largest model input (256)
+  cache_size: 320               # cached image side (px); >= largest model input (288, efficientnet_b3)
   strategy: parallel_models     # parallel_models: one model per GPU at the same time (fastest for a model sweep)
                                 # dataparallel: one model split over both GPUs | single: cuda:0 only
   channels_last: true           # faster fp16 convolutions on tensor cores
@@ -62,13 +62,25 @@ train:
 
 eval:
   bootstrap: 1000               # bootstrap resamples for test CIs
-  cpu_threads: [1, 4]           # latency measured single-thread (edge proxy) and 4-thread
+
+inference:                      # measured for EVERY model, sequentially after training (no GPU contention)
+  gpu_batch_sizes: [1, 8, 32, 64]   # GPU latency/throughput, fp32 and fp16
+  gpu_runs: 30
+  cpu_threads: [1, 2, 4]        # CPU latency in an isolated process; 1 thread = phone/edge proxy
+  cpu_runs: 50
+  onnx_int8: true               # ONNX fp32 + dynamic int8 export: size, latency, agreement with PyTorch
+  device_impact_tiers: [edge, server]   # simulated foreground app + gate on same/other CPU core
+  impact_duration_s: 4          # seconds per device-impact scenario
+  impact_interval_ms: 1000      # "periodic" scenario: one gate inference per second
 
 viz:
   progress: auto                # live progress bar per epoch: auto (widget) | text (plain, also in commit logs) | off
   live_plot: true               # loss/acc/AUC chart per model, redrawn in place after every epoch
   show_dataset: true
   show_per_model: [history]     # any of: history, confusion, roc_pr, calibration, errors, gradcam
+  panel_groups: [1, 2, 3, 4]    # every statistics figure is also saved as solo panels and groups of 2/3/4
+  pdf: true                     # save PDF next to every PNG
+  samples_per_class: 8          # sample grid size per class
 
 tiers:
   # ---------------- A1: runs on the user's device -> tiny, fast, high recall
@@ -78,6 +90,7 @@ tiers:
     operating_point: "recall@0.99"   # threshold chosen on VAL so ≥99% of photocards pass
     export_onnx: true
     selection: {metric: val_roc_auc, tolerance: 0.005, cost: cpu1_median_ms}
+    preferred: mobilenetv4_small     # highlighted in figures, frozen by finalize(edge="preferred")
     models:
       - {name: lcnet_050,          timm: lcnet_050.ra2_in1k}
       - {name: mobilenetv3_small,  timm: mobilenetv3_small_100.lamb_in1k}
@@ -95,8 +108,10 @@ tiers:
     operating_point: max_f1
     export_onnx: false
     selection: {metric: val_roc_auc, tolerance: 0.002, cost: cpu4_median_ms}
+    preferred: efficientnet_b3       # highlighted in figures, frozen by finalize(server="preferred")
     models:
       - {name: efficientnet_b2,  timm: efficientnet_b2.ra_in1k, img_size: 256}
+      - {name: efficientnet_b3,  timm: efficientnet_b3.ra2_in1k, img_size: 288, batch_size: 32}
       - {name: resnet50,         timm: resnet50.a1_in1k}
       - {name: convnext_tiny,    timm: convnext_tiny.in12k_ft_in1k, lr: 1.0e-4}
       - {name: convnextv2_nano,  timm: convnextv2_nano.fcmae_ft_in22k_in1k, lr: 1.5e-4}
