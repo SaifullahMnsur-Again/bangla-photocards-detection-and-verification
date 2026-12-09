@@ -1,0 +1,8 @@
+model_a,model_b,a_right_b_wrong,a_wrong_b_right,p_value
+mobilenetv4_small,lcnet_050,16,4,0.01181793212890625
+mobilenetv4_small,mobilenetv3_small,11,3,0.057373046875
+mobilenetv4_small,lcnet_100,14,4,0.0308837890625
+mobilenetv4_small,ghostnet_100,8,4,0.3876953125
+mobilenetv4_small,mobilenetv3_large,11,5,0.210113525390625
+mobilenetv4_small,efficientnet_lite0,13,5,0.09625244140625
+mobilenetv4_small,mobilevitv2_050,6,4,0.75390625

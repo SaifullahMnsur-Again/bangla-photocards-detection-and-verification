@@ -1,0 +1,145 @@
+phase_name: phase2_detection
+seed: 42
+force: false
+data:
+  root_hint: classification-detection-dataset-v1
+  min_box_px: 2
+  dup_iou: 0.95
+  cross_split_duplicates: drop
+  debug_fraction: null
+compute:
+  strategy: parallel_models
+  workers_per_job: 2
+  ultralytics_cache: ram
+  poll_s: 3
+detectors:
+  img_size: 640
+  epochs: 100
+  patience: 25
+  batch: 16
+  debug_epochs: 3
+  preferred: rtdetr_l
+  selection:
+    metric: val_map_common
+    tolerance: 0.01
+    cost: gpu_fp16_e2e_median_ms
+  args:
+    mosaic: 1.0
+    close_mosaic: 10
+    degrees: 0.0
+    fliplr: 0.0
+  lr: 0.0001
+  backbone_lr_mult: 0.1
+  weight_decay: 0.0001
+  augment:
+    crop_p: 0.5
+    crop_min_area: 0.6
+    min_visible: 0.6
+    color_jitter: 0.3
+  models:
+  - name: rtdetr_l
+    weights: rtdetr-l.pt
+    epochs: 100
+    patience: 30
+    batch: 8
+    args:
+      optimizer: AdamW
+      lr0: 0.0001
+  - name: rtdetrv2_r50
+    backend: hf
+    weights: PekingU/rtdetr_v2_r50vd
+    epochs: 60
+    batch: 8
+    patience: 15
+  - name: yolo11m
+    weights: yolo11m.pt
+  - name: yolo11s_960
+    weights: yolo11s.pt
+    img_size: 960
+    batch: 8
+  - name: rtdetrv2_r18
+    backend: hf
+    weights: PekingU/rtdetr_v2_r18vd
+    epochs: 60
+    batch: 16
+    patience: 15
+  - name: yolo11s
+    weights: yolo11s.pt
+  - name: yolov8s
+    weights: yolov8s.pt
+  - name: yolo11n
+    weights: yolo11n.pt
+eval:
+  bootstrap: 500
+  rare_min_gt: 20
+inference:
+  n_images: 20
+  gpu_runs: 50
+  cpu_threads: []
+  cpu_runs: 15
+ocr:
+  engines:
+  - easyocr
+  - easyocr_beam
+  engine_args:
+    easyocr:
+      kind: easyocr
+      langs:
+      - bn
+      - en
+      decoder: greedy
+      batch_size: 16
+    easyocr_beam:
+      kind: easyocr
+      langs:
+      - bn
+      - en
+      decoder: beamsearch
+      beam_width: 5
+      batch_size: 16
+    tesseract:
+      kind: tesseract
+      lang: ben+eng
+    tesseract_best:
+      kind: tesseract_best
+      lang: ben+eng
+  classes:
+  - source
+  - title
+  - text
+  - date
+  - url
+  - ad
+  - speaker
+  compare_split: test
+  pad: 0.04
+  max_crops_per_class: null
+  cpu_workers: 4
+  gold_csv: phases/phase2_detection/ocr_gold.csv
+  gold_per_class: 20
+  gallery_per_class: 6
+  preferred: easyocr
+extract:
+  pad: 0.04
+  nms_iou: 0.6
+  max_per_image: {}
+  no_crop_classes:
+  - photocard
+  crop_max_side: 1024
+  gallery_cards: 12
+viz:
+  progress: auto
+  live_plot: true
+  show_dataset: true
+  show_per_model: false
+  samples: 6
+  gallery: 4
+  panel_groups:
+  - 1
+  - 2
+  - 3
+  - 4
+  show_panels: true
+  pdf: true
+resume_from: /kaggle/input/notebooks/saifullahmnsur/phase-2-detection-ocr/outputs/phase2_detection
+_source: /kaggle/working/code/phases/phase2_detection/config.yaml

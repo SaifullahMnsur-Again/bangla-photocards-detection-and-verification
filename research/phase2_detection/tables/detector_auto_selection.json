@@ -1,0 +1,11 @@
+{
+  "suggested": "rtdetrv2_r18",
+  "reason": "val_map_common within 0.01 of best (0.8331): rtdetrv2_r18, rtdetrv2_r50, rtdetr_l; lowest gpu_fp16_e2e_median_ms -> rtdetrv2_r18",
+  "rule": {
+    "metric": "val_map_common",
+    "tolerance": 0.01,
+    "cost": "gpu_fp16_e2e_median_ms"
+  },
+  "preferred": "rtdetr_l",
+  "highlighted": "rtdetr_l"
+}

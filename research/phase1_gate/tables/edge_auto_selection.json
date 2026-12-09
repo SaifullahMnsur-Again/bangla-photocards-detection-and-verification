@@ -1,0 +1,11 @@
+{
+  "suggested": "lcnet_050",
+  "reason": "val_roc_auc within 0.005 of best (0.9955): lcnet_050, mobilenetv3_small, lcnet_100, mobilenetv4_small, ghostnet_100, efficientnet_lite0, mobilevitv2_050; lowest cpu1_median_ms -> lcnet_050",
+  "rule": {
+    "metric": "val_roc_auc",
+    "tolerance": 0.005,
+    "cost": "cpu1_median_ms"
+  },
+  "preferred": "mobilenetv4_small",
+  "highlighted": "mobilenetv4_small"
+}

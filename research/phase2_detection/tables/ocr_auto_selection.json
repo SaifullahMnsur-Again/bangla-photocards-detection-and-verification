@@ -1,0 +1,5 @@
+{
+  "suggested": "easyocr",
+  "reason": "no gold text: highest mean agreement with the other engines (0.986); add gold text to confirm",
+  "preferred": "easyocr"
+}

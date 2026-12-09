@@ -1,0 +1,11 @@
+{
+  "suggested": "efficientnet_b2",
+  "reason": "val_roc_auc within 0.002 of best (0.9967): efficientnet_b2, vit_small, resnet50, convnext_tiny, swin_tiny; lowest cpu4_median_ms -> efficientnet_b2",
+  "rule": {
+    "metric": "val_roc_auc",
+    "tolerance": 0.002,
+    "cost": "cpu4_median_ms"
+  },
+  "preferred": "efficientnet_b3",
+  "highlighted": "efficientnet_b3"
+}

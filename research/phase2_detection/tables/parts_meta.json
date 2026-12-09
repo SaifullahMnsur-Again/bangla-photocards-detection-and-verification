@@ -1,0 +1,38 @@
+{
+  "detector": "rtdetr_l",
+  "ocr_engine": "easyocr",
+  "thresholds": {
+    "source": 0.78918755,
+    "source_logo": 0.29419383,
+    "image": 0.837172,
+    "title": 0.71123743,
+    "text": 0.70510006,
+    "date": 0.78749406,
+    "url": 0.8532247,
+    "ad": 0.8622562,
+    "photocard": 0.8856791,
+    "qr_code": 0.88750666,
+    "speaker": 0.65214765
+  },
+  "nms_iou": 0.6,
+  "pad": 0.04,
+  "splits": [
+    "train",
+    "val",
+    "test"
+  ],
+  "n_images": 1452,
+  "n_parts": 10448,
+  "no_crop_classes": [
+    "photocard"
+  ],
+  "ocr_classes": [
+    "ad",
+    "date",
+    "source",
+    "speaker",
+    "text",
+    "title",
+    "url"
+  ]
+}

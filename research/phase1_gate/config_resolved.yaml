@@ -1,0 +1,154 @@
+phase_name: phase1_gate
+seed: 42
+device: auto
+num_workers: 4
+force: false
+data:
+  root_hint: photocard-or-not-dataset
+  class_dirs:
+    news_photocard: 1
+    non_photocard: 0
+  dedup: true
+  conflict_policy: drop
+  split_ratios:
+  - 0.7
+  - 0.15
+  - 0.15
+  v1_root_hint: classification-detection-dataset-v1
+  debug_fraction: null
+  extras:
+    v1_inner_photo:
+      enabled: false
+      classes:
+      - image
+      max_per_image: 1
+      min_side_px: 96
+      max_area: 0.92
+    external: []
+compute:
+  gpu_pipeline: true
+  cache_size: 320
+  strategy: parallel_models
+  channels_last: true
+  eval_batch_mult: 2
+augment:
+  rrc_scale:
+  - 0.6
+  - 1.0
+  rrc_ratio:
+  - 0.7
+  - 1.4
+  hflip: 0.0
+  color_jitter: 0.3
+  grayscale: 0.05
+  blur: 0.1
+  erasing: 0.1
+train:
+  epochs: 20
+  lr: 0.0003
+  weight_decay: 0.05
+  warmup_epochs: 1
+  freeze_backbone_epochs: 1
+  label_smoothing: 0.05
+  class_weighted_loss: true
+  monitor: roc_auc
+  patience: 6
+  amp: true
+  grad_clip: 1.0
+eval:
+  bootstrap: 1000
+inference:
+  gpu_batch_sizes:
+  - 1
+  - 8
+  - 32
+  - 64
+  gpu_runs: 30
+  cpu_threads:
+  - 1
+  - 2
+  - 4
+  cpu_runs: 50
+  onnx_int8: true
+  device_impact_tiers:
+  - edge
+  - server
+  impact_duration_s: 4
+  impact_interval_ms: 1000
+viz:
+  progress: auto
+  live_plot: true
+  show_dataset: true
+  show_per_model:
+  - history
+  panel_groups:
+  - 1
+  - 2
+  - 3
+  - 4
+  pdf: true
+  samples_per_class: 8
+tiers:
+  edge:
+    img_size: 224
+    batch_size: 64
+    operating_point: recall@0.99
+    export_onnx: true
+    selection:
+      metric: val_roc_auc
+      tolerance: 0.005
+      cost: cpu1_median_ms
+    preferred: mobilenetv4_small
+    models:
+    - name: lcnet_050
+      timm: lcnet_050.ra2_in1k
+    - name: mobilenetv3_small
+      timm: mobilenetv3_small_100.lamb_in1k
+    - name: mobilenetv4_small
+      timm: mobilenetv4_conv_small.e2400_r224_in1k
+    - name: lcnet_100
+      timm: lcnet_100.ra2_in1k
+    - name: ghostnet_100
+      timm: ghostnet_100.in1k
+    - name: mobilenetv3_large
+      timm: mobilenetv3_large_100.ra_in1k
+    - name: efficientnet_lite0
+      timm: efficientnet_lite0.ra_in1k
+    - name: mobilevitv2_050
+      timm: mobilevitv2_050.cvnets_in1k
+      img_size: 256
+  server:
+    img_size: 224
+    batch_size: 48
+    operating_point: max_f1
+    export_onnx: false
+    selection:
+      metric: val_roc_auc
+      tolerance: 0.002
+      cost: cpu4_median_ms
+    preferred: efficientnet_b3
+    models:
+    - name: efficientnet_b2
+      timm: efficientnet_b2.ra_in1k
+      img_size: 256
+    - name: efficientnet_b3
+      timm: efficientnet_b3.ra2_in1k
+      img_size: 288
+      batch_size: 32
+    - name: resnet50
+      timm: resnet50.a1_in1k
+    - name: convnext_tiny
+      timm: convnext_tiny.in12k_ft_in1k
+      lr: 0.0001
+    - name: convnextv2_nano
+      timm: convnextv2_nano.fcmae_ft_in22k_in1k
+      lr: 0.00015
+    - name: vit_small
+      timm: vit_small_patch16_224.augreg_in21k_ft_in1k
+      lr: 0.0001
+    - name: swin_tiny
+      timm: swin_tiny_patch4_window7_224.ms_in1k
+      lr: 0.0001
+    - name: efficientvit_b1
+      timm: efficientvit_b1.r224_in1k
+_source: /kaggle/working/code/phases/phase1_gate/config.yaml

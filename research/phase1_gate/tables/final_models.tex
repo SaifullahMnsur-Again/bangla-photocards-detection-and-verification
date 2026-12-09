@@ -1,0 +1,8 @@
+\begin{tabular}{llrrrrrrrrrrrrlrrrrrrrrrrrrrrrrrrr}
+\toprule
+tier & model & img\_size & params\_M & gflops & size\_mb\_fp32 & cpu1\_median\_ms & cpu4\_median\_ms & gpu\_imgs\_per\_s & onnx\_mb & epochs\_run & best\_epoch & train\_time\_s & peak\_gpu\_mem\_gb & operating\_point & threshold & val\_roc\_auc & val\_f1 & val\_log\_loss & test\_accuracy & test\_balanced\_accuracy & test\_precision & test\_recall & test\_specificity & test\_f1 & test\_f1\_ci\_lo & test\_f1\_ci\_hi & test\_mcc & test\_roc\_auc & test\_pr\_auc & test\_ece & test\_brier & test\_fp & test\_fn \\
+\midrule
+edge & mobilenetv4\_small & 224 & 2.495600 & 0.369500 & 9.709100 & 13.869100 & 14.309100 & 7461.336400 & 9.494100 & 16 & 10 & 47.980300 & 1.630200 & recall@0.99 & 0.556000 & 0.991900 & 0.974200 & 0.113900 & 0.969500 & 0.969300 & 0.959600 & 0.981200 & 0.957400 & 0.970300 & 0.954500 & 0.984400 & 0.939100 & 0.989500 & 0.990800 & 0.021600 & 0.030000 & 11 & 5 \\
+server & efficientnet\_b3 & 288 & 10.699300 & 3.175300 & 41.330800 & 101.550500 & 76.793800 & 495.482300 & NaN & 12 & 6 & 246.153800 & 5.464900 & max\_f1 & 0.271700 & 0.994500 & 0.979700 & 0.080800 & 0.980900 & 0.980700 & 0.970600 & 0.992500 & 0.969000 & 0.981400 & 0.970000 & 0.991500 & 0.962100 & 0.986400 & 0.978200 & 0.011500 & 0.019600 & 8 & 2 \\
+\bottomrule
+\end{tabular}
