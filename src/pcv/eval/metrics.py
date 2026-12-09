@@ -119,3 +119,19 @@ def mcnemar(y, pred_a, pred_b) -> dict:
     n = b01 + b10
     pval = 1.0 if n == 0 else float(binomtest(b01, n, 0.5).pvalue)
     return {"a_right_b_wrong": b01, "a_wrong_b_right": b10, "p_value": pval}
+
+
+def holm(pvals) -> np.ndarray:
+    """Holm-Bonferroni adjusted p-values (family-wise error control for several tests vs one reference)."""
+    p = np.asarray(pvals, float)
+    out = np.full_like(p, np.nan)
+    ok = np.isfinite(p)
+    q = p[ok]
+    if not len(q):
+        return out
+    order = np.argsort(q)
+    adj = np.minimum(1.0, np.maximum.accumulate((len(q) - np.arange(len(q))) * q[order]))
+    res = np.empty_like(q)
+    res[order] = adj
+    out[ok] = res
+    return out

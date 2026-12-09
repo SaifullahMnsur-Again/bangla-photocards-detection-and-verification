@@ -270,10 +270,11 @@ def choose_engine(summary: pd.DataFrame, agree: pd.DataFrame, gold: pd.DataFrame
 
 # ---------------------------------------------------------------- review material
 def _b64(im, max_side: int = 420) -> str:
-    im = im.copy()
+    """Base64 JPEG (q85) for embedding in HTML (data:image/jpeg)."""
+    im = im.convert("RGB")
     im.thumbnail((max_side, max_side))
     buf = io.BytesIO()
-    im.save(buf, format="PNG")
+    im.save(buf, format="JPEG", quality=85, optimize=True)
     return base64.b64encode(buf.getvalue()).decode()
 
 
@@ -296,7 +297,7 @@ def write_gallery(crops: list[dict], df: pd.DataFrame, out: Path, title: str, pe
                      + "".join(f"<th>{html.escape(e)}</th>" for e in engines) + "</tr>")
         for c in pick:
             row = wide.loc[c["crop_id"]] if c["crop_id"] in wide.index else {}
-            parts.append(f"<tr><td><img src='data:image/png;base64,{_b64(c['image'])}'><br>"
+            parts.append(f"<tr><td><img src='data:image/jpeg;base64,{_b64(c['image'])}'><br>"
                          f"<small>{html.escape(c['crop_id'])}</small></td>"
                          + "".join(f"<td>{html.escape(str(row.get(e, '')) if len(row) else '')}</td>" for e in engines)
                          + "</tr>")

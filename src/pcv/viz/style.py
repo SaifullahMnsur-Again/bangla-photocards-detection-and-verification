@@ -63,22 +63,36 @@ def apply_style() -> None:
     })
 
 
-def save(fig, path_stem: str | Path, show: bool = False, pdf: bool = True) -> Path:
-    """Save PNG (+ vector PDF for the paper). Show inline if requested."""
+def save(fig, path_stem: str | Path, show: bool = False, pdf: bool = True, photo: bool = False) -> Path:
+    """Save PNG (+ vector PDF for the paper). Show inline if requested.
+    photo=True (image grids: samples, galleries, Grad-CAM): JPEG q90 instead of PNG, no PDF (~10x smaller)."""
     p = Path(path_stem)
     p.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(p.with_suffix(".png"))
-    if pdf:
-        fig.savefig(p.with_suffix(".pdf"))
+    f = p.with_suffix(".jpg" if photo else ".png")
+    if photo:
+        fig.savefig(f, pil_kwargs={"quality": 90, "optimize": True})
+    else:
+        fig.savefig(f)
+        if pdf:
+            fig.savefig(p.with_suffix(".pdf"))
     if show:
         try:
             from IPython.display import Image, display
 
-            display(Image(filename=str(p.with_suffix(".png"))))
+            display(Image(filename=str(f)))
         except Exception:
             pass
     plt.close(fig)
-    return p.with_suffix(".png")
+    return f
+
+
+def figure_file(stem: str | Path) -> Path | None:
+    """The saved raster of a figure stem (.png chart or .jpg photo grid), or None."""
+    p = Path(stem)
+    for ext in (".png", ".jpg"):
+        if p.with_suffix(ext).exists():
+            return p.with_suffix(ext)
+    return None
 
 
 apply_style()

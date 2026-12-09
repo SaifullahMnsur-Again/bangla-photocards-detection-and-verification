@@ -107,7 +107,7 @@ def _image_grid(items, out: Path, title: str, per_row: int = 4, show=False, titl
                 a.set_title(cap, fontsize=9, color=title_color)
         fig.suptitle(title, fontweight="bold", fontsize=12)
         fig.tight_layout()
-        return save(fig, out, show, pdf=False)
+        return save(fig, out, show, pdf=False, photo=True)
 
 
 def plot_sample_grid(dataset, groups: dict[str, list[int]], out: Path, title: str, show=False, per_row: int = 4):
@@ -265,7 +265,7 @@ def plot_cam_grid(images, cams, titles, out: Path, title: str, show=False, per_r
                                     extent=(0, images[k].size[0], images[k].size[1], 0))
         fig.suptitle(title, fontweight="bold", fontsize=12)
         fig.tight_layout()
-        return save(fig, out, show, pdf=False)
+        return save(fig, out, show, pdf=False, photo=True)
 
 
 # ------------------------------------------------------------------ comparison

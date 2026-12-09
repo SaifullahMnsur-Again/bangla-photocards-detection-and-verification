@@ -37,9 +37,11 @@ from ..train.det_hf import to_pixels
 from ..utils import get_logger, load_json, save_json, seed_everything
 from ..viz import det_plots as DP
 from ..viz import plots as P
+from ..viz.style import figure_file
 
 C = len(CLASS_NAMES)
 PROFILE_VERSION = 2  # bump to re-run the speed benchmarks of cached models
+EVAL_VERSION = 2     # bump to re-evaluate cached models from their saved predictions (no retraining)
 TITLE = "Phase 2 — A3 photocard part detection + OCR"
 
 # reduced setting for a pipeline check (15 % of every split, 3 epochs per detector, fewer resamples / timing runs)
@@ -177,7 +179,11 @@ def prepare(cfg: Cfg) -> Phase2:
            "Boxes are compared in pixels. Per-class confidence thresholds maximise F1 at IoU .5 on VALIDATION and are "
            "applied unchanged to TEST (precision / recall / F1 / confusion matrix). 95% CIs: image-level bootstrap; "
            "model differences: paired bootstrap on the same resampled images. Model selection uses validation only. "
-           f"mAP_common excludes classes with < {cfg.get_path('eval.rare_min_gt', 20)} test instances.")
+           f"PRIMARY metric: mAP_common = mAP50:95 over a FIXED class set, the classes with >= "
+           f"{cfg.get_path('eval.rare_min_gt', 20)} instances in both validation and test. Reason: with all 11 classes, a "
+           "class with 1-2 test boxes (source_logo) weighs 1/11 of the score, so one box moves mAP by up to 0.09, and "
+           "in bootstrap resamples the class drops in and out (the mean is over classes present), which skews the "
+           "all-class CI and paired tests. mAP over all classes is still reported next to it.")
     data_yaml = DD.export_yolo(images, boxes, CACHE_DIR / name / "yolo")
     log.info(f"YOLO dataset: {data_yaml}")
     return Phase2(cfg, images, boxes, out, J, log, data_yaml)
@@ -226,12 +232,17 @@ def run_detectors(ctx: Phase2, only: list[str] | None = None) -> pd.DataFrame:
     cfg, log = ctx.cfg, ctx.logger
     specs = [s for s in det_specs(cfg) if not only or s["name"] in only]
     force = bool(cfg.get("force", False))
-    todo = [s for s in specs if force or not (_mdir(ctx, s["name"]) / "metrics.json").exists()]
-    for s in list(todo):  # trained earlier but evaluation failed / was interrupted -> evaluate only
+
+    def stale(s):
+        f = _mdir(ctx, s["name"]) / "metrics.json"
+        return not f.exists() or load_json(f).get("summary", {}).get("eval_version") != EVAL_VERSION
+
+    todo = [s for s in specs if force or stale(s)]
+    for s in list(todo):  # trained earlier, evaluation missing / outdated / interrupted -> evaluate only
         md = _mdir(ctx, s["name"])
         if not force and (md / "train.result.json").exists() and (md / "pred_test.csv").exists():
             try:
-                log.info(f"[{s['name']}] trained earlier — evaluating only")
+                log.info(f"[{s['name']}] trained earlier — evaluating only (evaluation protocol v{EVAL_VERSION})")
                 ctx.results[s["name"]] = evaluate_model(ctx, s, load_json(md / "train.result.json"))
                 todo.remove(s)
             except Exception as e:  # noqa: BLE001
@@ -313,13 +324,21 @@ def _preds(ctx: Phase2, name: str, split: str) -> pd.DataFrame:
     return to_pixels(df, ctx.sizes)
 
 
+def _common(ctx: Phase2) -> np.ndarray:
+    """Classes with >= eval.rare_min_gt instances in BOTH validation and test: one fixed class set for
+    mAP_common on every split, model and bootstrap resample."""
+    k = int(ctx.cfg.get_path("eval.rare_min_gt", 20))
+    n = lambda s: ctx.gt(s).cls.value_counts().reindex(range(C), fill_value=0).to_numpy()  # noqa: E731
+    return (n("val") >= k) & (n("test") >= k)
+
+
 def _eval_split(ctx: Phase2, pred: pd.DataFrame, split: str, thr: dict | None):
     gt, ids = ctx.gt(split), ctx.ids(split)
     m = DM.match(gt, pred, ids, C)
     if thr is None:
         thr = DM.best_f1_thresholds(m)
     by_area = {a: DM.match(gt, pred, ids, C, area=a) for a in ("small", "medium", "large")}
-    ev = DM.evaluate(m, CLASS_NAMES, thr, by_area, int(ctx.cfg.get_path("eval.rare_min_gt", 20)))
+    ev = DM.evaluate(m, CLASS_NAMES, thr, by_area, int(ctx.cfg.get_path("eval.rare_min_gt", 20)), common=_common(ctx))
     return m, thr, ev
 
 
@@ -333,7 +352,7 @@ def evaluate_model(ctx: Phase2, spec: dict, train_res: dict | None = None, show:
     m_val, thr, ev_val = _eval_split(ctx, pv, "val", None)
     m_test, _, ev_test = _eval_split(ctx, pt, "test", thr)
     B = int(cfg.get_path("eval.bootstrap", 500))
-    bs = DM.bootstrap({name: m_test}, B, seed=0)[name]
+    bs = DM.bootstrap({name: m_test}, B, seed=0, common=_common(ctx))[name]
     cm = DM.confusion(ctx.gt("test"), pt, ctx.ids("test"), C, thr)
     hist = pd.read_csv(md / "history.csv") if (md / "history.csv").exists() else pd.DataFrame()
     prev = load_json(md / "metrics.json") if (md / "metrics.json").exists() else {}
@@ -345,6 +364,8 @@ def evaluate_model(ctx: Phase2, spec: dict, train_res: dict | None = None, show:
          **{f"test_{k}": v for k, v in ev_test["summary"].items()}}
     s["test_map_ci_lo"], s["test_map_ci_hi"] = DM.ci(bs["map"])
     s["test_map50_ci_lo"], s["test_map50_ci_hi"] = DM.ci(bs["map50"])
+    s["test_map_common_ci_lo"], s["test_map_common_ci_hi"] = DM.ci(bs["map_common"])
+    s["eval_version"] = EVAL_VERSION
     for c, n in enumerate(CLASS_NAMES):
         s[f"test_ap_{n}"] = ev_test["per_class"].ap.iat[c]
         s[f"val_ap_{n}"] = ev_val["per_class"].ap.iat[c]
@@ -356,7 +377,8 @@ def evaluate_model(ctx: Phase2, spec: dict, train_res: dict | None = None, show:
         ev_test["per_class"].add_prefix("test_").rename(columns={"test_class": "class"}), on="class")
     full = {"summary": s, "thresholds": {CLASS_NAMES[c]: t for c, t in thr.items()},
             "per_class_val": ev_val["per_class"].to_dict("records"), "per_class_test": ev_test["per_class"].to_dict("records"),
-            "confusion_test": cm.tolist(), "profile": prev.get("profile", {}), "spec": spec}
+            "confusion_test": cm.tolist(), "profile": prev.get("profile", {}), "spec": spec,
+            "common_classes": [n for n, c in zip(CLASS_NAMES, _common(ctx)) if c]}
     save_json(full, md / "metrics.json")
     save_json(full, rd / "metrics.json")
     ctx.journal.table(pc, "per_class", f"models/{name}")
@@ -385,8 +407,9 @@ def evaluate_model(ctx: Phase2, spec: dict, train_res: dict | None = None, show:
     worst = list(errs.image_id.head(k))
     DP.plot_pred_gallery(ctx.images, ctx.gt("test"), op, worst, [cap(i) for i in worst], rd / "gallery_worst",
                          f"{title} — hardest test images (lowest F1)")
-    log.info(f"[{name}] val mAP50:95 {s['val_map']:.4f} mAP50 {s['val_map50']:.4f} | TEST mAP50:95 {s['test_map']:.4f} "
-             f"[{s['test_map_ci_lo']:.4f}, {s['test_map_ci_hi']:.4f}] mAP50 {s['test_map50']:.4f} "
+    log.info(f"[{name}] val mAP50:95 {s['val_map']:.4f} (common {s['val_map_common']:.4f}) | TEST mAP50:95 "
+             f"{s['test_map']:.4f}, common {s['test_map_common']:.4f} [{s['test_map_common_ci_lo']:.4f}, "
+             f"{s['test_map_common_ci_hi']:.4f}] mAP50 {s['test_map50']:.4f} "
              f"P {s['test_precision']:.3f} R {s['test_recall']:.3f} F1 {s['test_f1']:.3f}")
     return full
 
@@ -439,9 +462,10 @@ def profile_model(ctx: Phase2, spec: dict) -> dict:
 
 
 # ====================================================================== comparison
-BOARD_COLS = ["model", "backend", "img_size", "params_M", "gflops", "size_mb", "val_map", "val_map50", "test_map",
-              "test_map_ci_lo", "test_map_ci_hi", "test_map50", "test_map75", "test_map_small", "test_map_medium",
-              "test_map_large", "test_map_common", "test_precision", "test_recall", "test_f1", "test_macro_f1",
+BOARD_COLS = ["model", "backend", "img_size", "params_M", "gflops", "size_mb", "val_map_common", "val_map", "val_map50",
+              "test_map_common", "test_map_common_ci_lo", "test_map_common_ci_hi", "test_map50_common", "test_map",
+              "test_map_ci_lo", "test_map_ci_hi", "test_map50", "test_map75", "test_map_medium", "test_map_large",
+              "test_precision", "test_recall", "test_f1", "test_macro_f1",
               "test_mean_iou_tp50", "gpu_fp16_e2e_median_ms", "gpu_fp32_e2e_median_ms", "gpu_fp16_bs16_imgs_s",
               "gpu_fp16_mem_mb", "gpu_load_s", "cpu1_e2e_median_ms", "cpu4_e2e_median_ms", "train_time_s", "epochs_run",
               "best_epoch"]
@@ -458,7 +482,9 @@ def load_board(ctx: Phase2) -> pd.DataFrame:
 
 def select_auto(df: pd.DataFrame, sel: dict) -> tuple[str, str]:
     """VALIDATION only: models within `tolerance` of the best `metric`, then the cheapest by `cost`."""
-    metric, tol, cost = sel.get("metric", "val_map"), float(sel.get("tolerance", 0.01)), sel.get("cost", "gpu_fp16_e2e_median_ms")
+    metric, tol, cost = sel.get("metric", "val_map_common"), float(sel.get("tolerance", 0.01)), sel.get("cost", "gpu_fp16_e2e_median_ms")
+    if metric not in df:
+        metric = "val_map"
     best = df[metric].max()
     pool = df[df[metric] >= best - tol].copy()
     if cost not in pool:
@@ -483,7 +509,8 @@ def compare(ctx: Phase2, show: bool = True) -> pd.DataFrame:
     fig = J.root / "figures"
     pick, auto, why = _highlight(ctx, df)
     log.info(f"auto-selection suggestion: {why}")
-    board = df[[c for c in BOARD_COLS if c in df]].sort_values("val_map", ascending=False)
+    key = "val_map_common" if "val_map_common" in df else "val_map"
+    board = df[[c for c in BOARD_COLS if c in df]].sort_values(key, ascending=False)
     J.table(board, "detector_leaderboard")
     for split in ("test", "val"):
         t = df.set_index("model")[[f"{split}_ap_{n}" for n in CLASS_NAMES]]
@@ -495,14 +522,14 @@ def compare(ctx: Phase2, show: bool = True) -> pd.DataFrame:
     inf_cols = ["model"] + [c for c in df.columns if c.startswith(("gpu_", "cpu")) or c in ("params_M", "gflops", "size_mb")]
     J.table(df[[c for c in dict.fromkeys(inf_cols) if c in df]], "detector_inference")
 
-    P.plot_metric_bars(df, ["val_map", "test_map", "test_map50", "test_map75", "test_map_common", "test_f1"],
+    P.plot_metric_bars(df, ["val_map_common", "test_map_common", "test_map", "test_map50", "test_map75", "test_f1"],
                        fig / "detector_metrics", "Detectors — accuracy", highlight=pick, show=show)
     t = df.set_index("model")[[f"test_ap_{n}" for n in CLASS_NAMES]]
     t.columns = list(CLASS_NAMES)
     DP.plot_class_heatmap(t, fig / "detector_per_class_ap", "Test AP50:95 per class and detector", show=show)
     for x, label in (("gpu_fp16_e2e_median_ms", "gpu"), ("cpu1_e2e_median_ms", "cpu1")):
         if x in df and df[x].notna().any():
-            P.plot_pareto(df, x, "val_map", fig / f"detector_pareto_{label}", f"Detectors: {x} vs validation mAP50:95",
+            P.plot_pareto(df, x, key, fig / f"detector_pareto_{label}", f"Detectors: {x} vs validation {key}",
                           highlight=pick, show=show)
     hists = {}
     for n in df.model:
@@ -517,20 +544,28 @@ def compare(ctx: Phase2, show: bool = True) -> pd.DataFrame:
     # paired bootstrap of test mAP differences vs the highlighted model (same resampled images for every model)
     ms = {n: DM.match(ctx.gt("test"), _preds(ctx, n, "test"), ctx.ids("test"), C) for n in df.model}
     B = int(ctx.cfg.get_path("eval.bootstrap", 500))
-    bs = DM.bootstrap(ms, B, seed=1)
-    ref = bs[pick]["map"]
+    bs = DM.bootstrap(ms, B, seed=1, common=_common(ctx))
     rows = []
-    for n in df.model:
-        d = bs[n]["map"] - ref
-        point = float(df.loc[df.model == n, "test_map"].iat[0] - df.loc[df.model == pick, "test_map"].iat[0])
-        lo, hi = DM.ci(d)
-        p = float(min(1.0, 2 * min((d <= 0).mean(), (d >= 0).mean()))) if n != pick else 1.0
-        rows.append({"model": n, "reference": pick, "diff": point, "lo": lo, "hi": hi, "p_two_sided": p})
+    for metric, col in (("map_common", "test_map_common"), ("map", "test_map")):
+        ref = bs[pick][metric]
+        for n in df.model:
+            d = bs[n][metric] - ref
+            point = float(df.loc[df.model == n, col].iat[0] - df.loc[df.model == pick, col].iat[0])
+            lo, hi = DM.ci(d)
+            nb = int(np.isfinite(d).sum())  # two-sided bootstrap p with the +1 correction (never exactly 0)
+            p = float(min(1.0, 2 * (min((d <= 0).sum(), (d >= 0).sum()) + 1) / (nb + 1))) if n != pick else 1.0
+            rows.append({"metric": col, "model": n, "reference": pick, "diff": point, "lo": lo, "hi": hi, "p_two_sided": p})
     paired = pd.DataFrame(rows)
+    from ..eval.metrics import holm
+
+    paired["p_holm"] = np.nan
+    for metric, g in paired[paired.model != pick].groupby("metric"):
+        paired.loc[g.index, "p_holm"] = holm(g.p_two_sided)
     J.table(paired, "detector_paired_bootstrap")
-    if len(paired) > 1:
-        DP.plot_forest(paired[paired.model != pick], fig / "detector_paired_bootstrap",
-                       f"Test mAP50:95 difference vs {pick} (paired bootstrap, {B} resamples)", show=show)
+    pc_ = paired[(paired.metric == "test_map_common") & (paired.model != pick)]
+    if len(pc_):
+        DP.plot_forest(pc_, fig / "detector_paired_bootstrap",
+                       f"Test mAP50:95 (common classes) difference vs {pick} (paired bootstrap, {B} resamples)", show=show)
     J.json({"suggested": auto, "reason": why, "rule": dict(ctx.cfg.get_path("detectors.selection", {}) or {}),
             "preferred": ctx.cfg.get_path("detectors.preferred"), "highlighted": pick}, "detector_auto_selection", "tables")
     if show:
@@ -584,13 +619,13 @@ def finalize(ctx: Phase2, detector: str = "preferred", show: bool = True) -> dic
 
             s = full["summary"]
             _display(Markdown(f"### Final detector: `{name}`\n\n_{why}_"))
-            keys = ["model", "img_size", "params_M", "gflops", "val_map", "test_map", "test_map_ci_lo", "test_map_ci_hi",
-                    "test_map50", "test_precision", "test_recall", "test_f1", "gpu_fp16_e2e_median_ms",
-                    "gpu_fp32_e2e_median_ms", "gpu_fp16_bs16_imgs_s", "cpu1_e2e_median_ms", "cpu4_e2e_median_ms"]
+            keys = ["model", "img_size", "params_M", "gflops", "val_map_common", "test_map_common", "test_map_common_ci_lo",
+                    "test_map_common_ci_hi", "val_map", "test_map", "test_map50", "test_precision", "test_recall", "test_f1",
+                    "gpu_fp16_e2e_median_ms", "gpu_fp32_e2e_median_ms", "gpu_fp16_bs16_imgs_s", "cpu1_e2e_median_ms", "cpu4_e2e_median_ms"]
             _display(pd.DataFrame([{k: s[k] for k in keys if s.get(k) is not None}]).round(4).T.rename(columns={0: name}))
             for f in ("per_class", "history", "confusion", "gallery_random"):
-                p = rdst / f"{f}.png"
-                if p.exists():
+                p = figure_file(rdst / f)
+                if p:
                     _display(Image(filename=str(p)))
         except ImportError:
             pass
@@ -926,7 +961,7 @@ def _parts_gallery(ctx: Phase2, parts: pd.DataFrame, cards: pd.DataFrame, out: P
         im = DP.draw_boxes(DD.load_rgb(paths[iid]), g, show_score=True)
         rows = "".join(f"<tr><td>{html.escape(r.name)}</td><td>{r.score:.2f}</td><td>{html.escape(r.text if isinstance(r.text, str) else '')}"
                        f"{(' QR: ' + html.escape(r.qr_text)) if r.qr_text else ''}</td></tr>" for r in g.itertuples())
-        html_parts.append(f"<h3>{html.escape(iid)}</h3><table><tr><td><img src='data:image/png;base64,{_b64(im, 900)}'>"
+        html_parts.append(f"<h3>{html.escape(iid)}</h3><table><tr><td><img src='data:image/jpeg;base64,{_b64(im, 900)}'>"
                           f"</td><td><table>{rows}</table></td></tr></table>")
     html_parts.append("</body></html>")
     Path(out).write_text("".join(html_parts), encoding="utf-8")

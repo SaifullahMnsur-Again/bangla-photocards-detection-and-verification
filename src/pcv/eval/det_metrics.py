@@ -239,8 +239,10 @@ def best_f1_thresholds(m: Matches, default: float = 0.25, t: int = 0) -> dict[in
 
 # ---------------------------------------------------------------- summary
 def evaluate(m_all: Matches, class_names, thresholds: dict | None = None, m_by_area: dict | None = None,
-             rare_min_gt: int = 20) -> dict:
-    """-> {"summary": {...}, "per_class": DataFrame}."""
+             rare_min_gt: int = 20, common=None) -> dict:
+    """-> {"summary": {...}, "per_class": DataFrame}.
+    common: fixed boolean class mask for map_common (same classes on every split / model); default
+    = classes with >= rare_min_gt instances in this evaluation."""
     ap = ap_table(m_all)
     names = list(class_names)
     pc = pd.DataFrame({"class": names, "n_gt": m_all.ngt.sum(0), "n_images": (m_all.ngt > 0).sum(0),
@@ -263,10 +265,12 @@ def evaluate(m_all: Matches, class_names, thresholds: dict | None = None, m_by_a
         pc = pd.concat([pc, op], axis=1)
         pc.loc[pc.n_gt == 0, ["precision", "recall", "f1"]] = np.nan
     valid = pc.n_gt > 0
-    common = pc.n_gt >= rare_min_gt
+    common = (pc.n_gt >= rare_min_gt) if common is None else (pd.Series(np.asarray(common, bool)) & valid)
     s = {"map": float(pc.ap[valid].mean()), "map50": float(pc.ap50[valid].mean()),
          "map75": float(pc.ap75[valid].mean()),
          "map_common": float(pc.ap[common].mean()) if common.any() else np.nan,
+         "map50_common": float(pc.ap50[common].mean()) if common.any() else np.nan,
+         "n_classes_common": int(common.sum()),
          "n_classes_evaluated": int(valid.sum()), "n_images": len(m_all.image_ids), "n_gt": int(pc.n_gt.sum())}
     for area in (m_by_area or {}):
         col = pc[f"ap_{area}"]
@@ -295,15 +299,19 @@ def per_image_errors(m: Matches, thresholds: dict) -> pd.DataFrame:
 
 
 # ---------------------------------------------------------------- bootstrap
-def bootstrap(ms: dict[str, Matches], B: int = 500, seed: int = 0) -> dict[str, dict]:
+def bootstrap(ms: dict[str, Matches], B: int = 500, seed: int = 0, common=None) -> dict[str, dict]:
     """Image-level bootstrap with the SAME resamples for every model (paired).
-    -> {model: {"map": (B,), "map50": (B,), "ap_class": (B, C)}}"""
+    -> {model: {"map": (B,), "map50": (B,), "map_common": (B,), "ap_class": (B, C)}}
+    "map" averages the classes present in each resample, so a class with very few instances drops in and out
+    and skews its distribution; "map_common" (fixed class mask `common`) is the stable quantity."""
     if not ms:
         return {}
     first = next(iter(ms.values()))
     n = len(first.image_ids)
     rng = np.random.default_rng(seed)
-    out = {k: {"map": np.zeros(B), "map50": np.zeros(B), "ap_class": np.zeros((B, first.n_cls))} for k in ms}
+    cm = np.ones(first.n_cls, bool) if common is None else np.asarray(common, bool)
+    out = {k: {"map": np.zeros(B), "map50": np.zeros(B), "map_common": np.zeros(B), "ap_class": np.zeros((B, first.n_cls))}
+           for k in ms}
     for b in range(B):
         w = np.bincount(rng.integers(0, n, n), minlength=n).astype(float)
         for k, m in ms.items():
@@ -311,6 +319,7 @@ def bootstrap(ms: dict[str, Matches], B: int = 500, seed: int = 0) -> dict[str, 
             apc = _nm(ap, 1)
             out[k]["map"][b] = _nm(apc)
             out[k]["map50"][b] = _nm(ap[:, 0])
+            out[k]["map_common"][b] = _nm(apc[cm])
             out[k]["ap_class"][b] = apc
     return out
 

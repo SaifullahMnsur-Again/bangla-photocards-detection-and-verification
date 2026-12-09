@@ -26,7 +26,7 @@ detectors:
   batch: 16
   debug_epochs: 3               # cap used when data.debug_fraction is set
   preferred: rtdetr_l           # highlighted + frozen by finalize("preferred"); null = validation auto pick
-  selection: {metric: val_map, tolerance: 0.01, cost: gpu_fp16_e2e_median_ms}
+  selection: {metric: val_map_common, tolerance: 0.01, cost: gpu_fp16_e2e_median_ms}   # common classes: see eval.rare_min_gt
   args: {mosaic: 1.0, close_mosaic: 10, degrees: 0.0, fliplr: 0.0}   # ultralytics train() overrides (no mirroring: text)
   # Hugging Face RT-DETRv2 only:
   lr: 1.0e-4
@@ -45,7 +45,7 @@ detectors:
 
 eval:
   bootstrap: 500                # image-level bootstrap resamples (CIs, paired model differences)
-  rare_min_gt: 20               # classes with fewer TEST instances are excluded from mAP_common
+  rare_min_gt: 20               # classes with fewer VAL or TEST instances are excluded from mAP_common (primary metric)
 
 inference:                      # end-to-end (preprocess + model + postprocess) on real test images, one model at a time, GPU
   n_images: 20
@@ -66,7 +66,7 @@ ocr:
   pad: 0.04                     # crop padding, fraction of the box size
   max_crops_per_class: null     # cap for quick runs
   cpu_workers: 4                # parallel Tesseract processes (opt-in CPU engines only; 1 OpenMP thread each)
-  gold_csv: research/phase2_detection/ocr/ocr_gold.csv     # hand-checked text (optional) -> CER / WER
+  gold_csv: phases/phase2_detection/ocr_gold.csv     # hand-checked text (optional) -> CER / WER
   gold_per_class: 20            # crops per class in the gold template
   gallery_per_class: 6
   preferred: easyocr            # null = auto (gold CER if available, else inter-engine agreement)
@@ -74,7 +74,7 @@ ocr:
 extract:                        # final detector + OCR on every image -> parts for phases 3-4
   pad: 0.04
   nms_iou: 0.6                  # class-wise NMS (RT-DETR outputs are not NMS-ed)
-  max_per_image: {photocard: 1}
+  max_per_image: {}            # optional caps per class, e.g. {qr_code: 2} (photocard: several cards per image exist)
   no_crop_classes: [photocard]  # the whole card: keep the box, skip the crop file
   crop_max_side: 1024
   gallery_cards: 12

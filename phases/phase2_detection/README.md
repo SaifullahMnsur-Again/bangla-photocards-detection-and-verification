@@ -23,5 +23,5 @@ crops + text for phases 3–4.
 **OCR without transcriptions** reports speed, empty-output rate, confidence, Bengali share and
 agreement between engines. To get CER/WER:
 1. Fill `gold_text` in `research/phase2_detection/ocr/gold/ocr_gold_template.csv`.
-2. Save it as `research/phase2_detection/ocr/ocr_gold.csv` (UTF-8).
+2. Save it as `phases/phase2_detection/ocr_gold.csv` (UTF-8).
 3. Push, and re-run `run_ocr`.

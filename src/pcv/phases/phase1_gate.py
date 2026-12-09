@@ -32,6 +32,7 @@ from ..paths import CACHE_DIR, OUTPUT_DIR, RESEARCH_DIR, ensure
 from ..report.journal import Journal
 from ..utils import get_device, get_logger, load_json, save_json, seed_everything
 from ..viz import plots as P
+from ..viz.style import figure_file
 
 TIERS = ("edge", "server")
 # reduced setting for a pipeline check (15 % of the data, 2 epochs, fewer bootstrap resamples)
@@ -567,7 +568,9 @@ def compare(ctx: Phase1, tier: str, show: bool = True) -> pd.DataFrame:
             r = M.mcnemar(ref.label.to_numpy(), ref.pred.to_numpy(), t.pred.to_numpy())
             rows.append({"model_a": pick, "model_b": m, **r})
         if rows:
-            J.table(pd.DataFrame(rows), f"{tier}_mcnemar_vs_{pick}")
+            mc = pd.DataFrame(rows)
+            mc["p_holm"] = M.holm(mc.p_value)  # several models vs one reference -> family-wise correction
+            J.table(mc, f"{tier}_mcnemar_vs_{pick}")
 
     J.json({"suggested": auto_pick, "reason": why, "rule": sel, "preferred": preferred,
             "highlighted": pick}, f"{tier}_auto_selection", "tables")
@@ -635,8 +638,8 @@ def finalize(ctx: Phase1, edge: str | None = "preferred", server: str | None = "
                 display(pd.DataFrame([{k: summ.get(k) for k in ikeys if k in summ}]).round(3).T.rename(
                     columns={0: "inference"}))
                 for fig_name in ("history", "confusion", "roc_pr", "calibration", "gradcam", "errors"):
-                    p = rdst / f"{fig_name}.png"
-                    if p.exists():
+                    p = figure_file(rdst / fig_name)
+                    if p:
                         display(Image(filename=str(p)))
             except ImportError:
                 pass

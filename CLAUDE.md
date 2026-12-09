@@ -37,8 +37,9 @@ Research project: verify news photocards — (1) is it a photocard, (2) is the c
   subprocesses (`pcv.train.det_worker`, one per GPU); every backend is scored by `pcv.eval.det_metrics`.
 1. Edit modules in `src/pcv/`, commit, push.
 2. User runs the phase notebook on Kaggle (only the image dataset is attached).
-3. User downloads `/kaggle/working/research/<phase>` into `research/<phase>`, commits, shares
-   results / tracebacks (`outputs/<phase>/run.log`, `*/error.json`).
+3. User unzips the downloads into the repo root (`research/<phase>` committed; `outputs/<phase>` ignored, incl.
+   `notebooks/` = executed notebooks and `outputs/archives/` = zips), commits, shares results / tracebacks
+   (`outputs/<phase>/run.log`, `*/error.json`). Photo grids are JPEG, charts PNG+PDF.
 
 ## Notes
 - GPU quota is limited (~30 h/week). While debugging use `data.debug_fraction` and few epochs.

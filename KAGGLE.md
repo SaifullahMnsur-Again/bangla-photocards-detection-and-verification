@@ -3,6 +3,22 @@
 The code comes from GitHub: the notebook clones the public repo
 `SaifullahMnsur-Again/bangla-photocards-detection-and-verification` (branch `main`) on every run.
 **Push code changes before running.** The only thing you upload to Kaggle is the image dataset.
+The notebook clones only `src/` and `phases/` (sparse checkout), so the size of `research/` never slows a run.
+
+## After a run: where the downloads go (local repo)
+
+Each zip contains `outputs/<phase>/...` and/or `research/<phase>/...` paths. Unzip them **into the repo root**,
+so they merge into the planned folders:
+
+| What | Local path | In git? |
+|---|---|---|
+| `<phase>_results.zip` → `research/<phase>/` | `research/<phase>/` (tables, figures, notes) | **yes**, commit |
+| `<phase>_results.zip` → `outputs/<phase>/` | `outputs/<phase>/` (histories, predictions, logs) | no (ignored) |
+| `<phase>_models.zip`, `<phase>_parts.zip` | `outputs/<phase>/` (weights, parts) | no (ignored) |
+| executed notebook (File → Download) | `outputs/<phase>/notebooks/` | no (ignored, 20–50 MB) |
+| the zips themselves (optional) | `outputs/archives/` | no (ignored) |
+
+PowerShell, from the repo root: `tar -xf $HOME\Downloads\phase2_detection_results.zip` (same for the other zips).
 
 ## What Kaggle needs (phase 1)
 
@@ -203,6 +219,14 @@ benchmarks, at most 15 OCR crops per class). **Run All**, then check:
      upload it later as a Kaggle dataset.
 4. Unzip `research/phase2_detection/` into this repo, then commit and push.
 
+## Re-evaluation of a finished run (no retraining, about 30 min)
+Evaluation changes (e.g. `EVAL_VERSION` 2: fixed-class `mAP_common` as the primary metric, Holm-corrected paired
+tests, no photocard cap in part extraction) are applied to cached models from their saved predictions:
+1. Open the finished version of the notebook → **Add Input → Notebook Output** → add that version's output.
+2. `OVERRIDES = {"resume_from": "/kaggle/input/<that-notebook>/outputs/phase2_detection"}`, `QUICK_TEST = False`.
+3. Run all. Training and speed benchmarks are skipped (cached), models are re-evaluated, comparison, final
+   selection and part extraction are redone (the OCR comparison is cached; part OCR runs again, ~17 min).
+
 ## How the run uses the hardware
 - Each detector trains in **its own process on one T4**, and two run at once. The notebook tails
   their logs, prints every epoch line, and redraws one live chart (validation mAP and training loss of every
@@ -215,7 +239,7 @@ benchmarks, at most 15 OCR crops per class). **Run All**, then check:
 `run_ocr` writes `research/phase2_detection/ocr/gold/ocr_gold_template.csv`: 20 crops per class, with
 each engine's output as a suggestion, plus the crop images.
 1. Open the template in Excel (it is UTF-8 with a BOM, so Bengali shows correctly) and fill `gold_text` with the exact text.
-2. Save it as `research/phase2_detection/ocr/ocr_gold.csv` (CSV UTF-8).
+2. Save it as `phases/phase2_detection/ocr_gold.csv` (CSV UTF-8).
 3. Commit, push, and re-run only `p2.run_ocr(ctx)`. OCR results are cached, so this takes seconds. It then
    reports CER/WER per engine and class, and the suggestion switches to the engine with the lowest CER.
 
