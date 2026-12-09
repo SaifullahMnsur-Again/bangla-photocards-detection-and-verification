@@ -25,6 +25,8 @@ Research project: verify news photocards — (1) is it a photocard, (2) is the c
 - Runs are cached: a model with existing `metrics.json` is skipped unless `force: true`.
 - `is_fake` in metadata.csv is fully determined by the source outlet (confound) — phase 3 must
   evaluate leave-one-source-out, not only the random split.
+- No hand-made ground truth (transcribed OCR text, card authenticity or news-verification labels) before
+  the final stage of the project: phases 1–4 use only the dataset labels and label-free measures.
 - Figures use `pcv.viz.style` (fixed categorical palette order, no dual axes, direct labels).
 
 ## Workflow
@@ -44,3 +46,4 @@ Research project: verify news photocards — (1) is it a photocard, (2) is the c
 ## Notes
 - GPU quota is limited (~30 h/week). While debugging use `data.debug_fraction` and few epochs.
 - Never print or commit API tokens.
+- Never add `Co-Authored-By: Claude` or any AI-attribution line to commits, PRs, files or notebooks.

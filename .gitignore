@@ -26,3 +26,12 @@ kaggle.json
 downloads/
 research/*_debug/
 *.zip
+
+# research: commit tables, notes, json and main charts only. Kept locally, not pushed:
+#  - panels/ (alternative solo/2/3/4-panel layouts of every chart)
+#  - photo grids and HTML galleries (they show dataset photocards from news outlets)
+#  - OCR gold-text crops (hand-made ground truth is deferred to the final stage)
+research/**/panels/
+research/**/*.jpg
+research/**/*.html
+research/**/ocr/gold/

@@ -235,13 +235,10 @@ tests, no photocard cap in part extraction) are applied to cached models from th
   FLOPs, load time, cold first inference, fp32/fp16 latency at batch size 1, batch-16 throughput and GPU memory.
   Timing is end-to-end (preprocess + model + postprocess) on real test images.
 
-## OCR gold text (optional, recommended for the paper)
-`run_ocr` writes `research/phase2_detection/ocr/gold/ocr_gold_template.csv`: 20 crops per class, with
-each engine's output as a suggestion, plus the crop images.
-1. Open the template in Excel (it is UTF-8 with a BOM, so Bengali shows correctly) and fill `gold_text` with the exact text.
-2. Save it as `phases/phase2_detection/ocr_gold.csv` (CSV UTF-8).
-3. Commit, push, and re-run only `p2.run_ocr(ctx)`. OCR results are cached, so this takes seconds. It then
-   reports CER/WER per engine and class, and the suggestion switches to the engine with the lowest CER.
+## OCR gold text (deferred)
+Hand-made ground truth (transcribed OCR text, authenticity and news-verification labels) belongs to the final
+stage of the project, so phase 2 reports only label-free OCR measures. The CER/WER code stays in place:
+`ocr.gold_template: true` writes a template to transcribe, and `ocr.gold_csv` points at the filled file.
 
 ## What to send back
 - `research/phase2_detection/tables/detector_leaderboard.md`, `per_class_ap_test.md`, `detector_inference.md`
@@ -266,7 +263,7 @@ research/phase2_detection/
              (figures/panels/ = solo + 2/3/4-panel layouts)
   models/<model>/  history, per-class AP, PR curves, confidence curves, confusion, AP by size,
                    random + hardest test galleries, per_image_errors.csv
-  ocr/       ocr_gallery.html (crop + every engine's text), gold/ (template + crops)
+  ocr/       ocr_gallery.html (crop + every engine's text)
   parts/     parts_gallery.html
   final/detector/  the chosen detector's figures + comparison/
   NOTES.md, selection.json, environment.json, config_resolved.yaml

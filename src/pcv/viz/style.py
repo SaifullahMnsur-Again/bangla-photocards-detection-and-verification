@@ -69,6 +69,8 @@ def save(fig, path_stem: str | Path, show: bool = False, pdf: bool = True, photo
     p = Path(path_stem)
     p.parent.mkdir(parents=True, exist_ok=True)
     f = p.with_suffix(".jpg" if photo else ".png")
+    for old in ((".png", ".pdf") if photo else (".jpg",)):  # stale copy in the other format (e.g. from resume_from)
+        p.with_suffix(old).unlink(missing_ok=True)
     if photo:
         fig.savefig(f, pil_kwargs={"quality": 90, "optimize": True})
     else:

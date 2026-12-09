@@ -746,7 +746,7 @@ def run_ocr(ctx: Phase2, engines: list | None = None, show: bool = True) -> pd.D
             gold = O.gold_scores(df, pd.read_csv(gp, encoding="utf-8-sig", keep_default_na=False))
             log.info(f"[ocr] gold text: {gp} ({int(gold.loc[gold['class'] == 'ALL', 'n'].max()) if len(gold) else 0} crops)")
         else:
-            log.info(f"[ocr] gold_csv {gp} not found — CER/WER skipped (fill research/.../ocr/gold/ocr_gold_template.csv)")
+            log.info(f"[ocr] gold_csv {gp} not found — CER/WER skipped")
     J.table(summ, "ocr_engines")
     J.table(by_cls, "ocr_engines_by_class")
     J.table(agree.reset_index().rename(columns={"index": "engine"}), "ocr_agreement")
@@ -756,7 +756,9 @@ def run_ocr(ctx: Phase2, engines: list | None = None, show: bool = True) -> pd.D
                 show)
     O.write_gallery(crops, df, J.path("ocr", "ocr_gallery.html"), f"OCR comparison — {split} ground-truth crops",
                     per_class=int(ocfg.get("gallery_per_class", 6)))
-    tpl = O.write_gold_template(crops, df, J.root / "ocr" / "gold", per_class=int(ocfg.get("gold_per_class", 20)))
+    # hand-made ground truth is deferred to the final stage of the project: the template is opt-in
+    tpl = (O.write_gold_template(crops, df, J.root / "ocr" / "gold", per_class=int(ocfg.get("gold_per_class", 20)))
+           if ocfg.get("gold_template", False) else None)
     pick, why = O.choose_engine(summ, agree, gold)
     pref = ocfg.get("preferred")
     J.json({"suggested": pick, "reason": why, "preferred": pref}, "ocr_auto_selection", "tables")
@@ -766,13 +768,15 @@ def run_ocr(ctx: Phase2, engines: list | None = None, show: bool = True) -> pd.D
            f"(crop padded by {ocfg.get('pad', 0.04)} of the box size, crops < 48 px high upscaled). This isolates OCR quality "
            "from detection errors. Without transcriptions we report speed, empty-output rate, engine confidence, script mix "
            "and inter-engine agreement (1 − normalised Levenshtein distance, NFC-normalised, whitespace collapsed). "
-           "CER/WER need hand-checked text: ocr/gold/ocr_gold_template.csv (fill gold_text, save as UTF-8, set ocr.gold_csv). "
+           "CER/WER need hand-checked transcriptions; hand-made ground truth is deferred to the final stage of the "
+           "project, so this phase reports label-free measures only. "
            "Matplotlib cannot shape Bengali, so OCR text is reviewed in ocr/ocr_gallery.html.")
     if show:
         _display(summ.round(3), agree.round(3))
         if gold is not None and len(gold):
             _display(gold[gold["class"] == "ALL"].round(4))
-        log.info(f"[ocr] review the text in {J.root / 'ocr' / 'ocr_gallery.html'}; gold template: {tpl}")
+        log.info(f"[ocr] review the text in {J.root / 'ocr' / 'ocr_gallery.html'}"
+                 + (f"; gold template: {tpl}" if tpl else ""))
     return summ
 
 
