@@ -1,0 +1,103 @@
+# PHASE 3 — A4i: does the photocard LOOK real or fake? (design quality, finishing, editing traces)
+# Override anything from the notebook:  OVERRIDES = {"train.epochs": 5, "data.debug_fraction": 0.2}
+
+phase_name: phase3_authenticity
+seed: 42
+device: auto
+force: false            # true = retrain even if outputs/<phase>/models/<model>/metrics.json exists
+
+data:
+  # classification-detection-dataset-v1: metadata.csv (is_fake) + {train,val,test}/{images,labels}; its own split
+  root_hint: classification-detection-dataset-v1
+  min_box_px: 2                    # same box / image cleaning as phase 2
+  dup_iou: 0.95
+  cross_split_duplicates: drop
+  debug_fraction: null             # e.g. 0.2 for a quick pipeline check
+  branding: [source, source_logo, url, qr_code]   # greyed out in the *masked* views (outlet name, logo, URL, QR)
+
+views:                  # decoded once (all CPU cores), cached, copied to each GPU
+  full:      {kind: full, size: 384}
+  masked:    {kind: full, size: 384, mask: branding}
+  masked_hr: {kind: full, size: 512, mask: branding}
+  patches:   {kind: patches, size: 224, n: 9, mask: branding}        # 3×3 grid of native-resolution patches
+  crops:     {kind: crops, size: 192, classes: [title, image, date, ad], pad: 0.04}
+
+compute:
+  channels_last: true
+  eval_batch_mult: 2
+
+augment:                # mild: colour fidelity, sharpness and compression ARE the signal
+  rrc_scale: [0.75, 1.0]
+  rrc_ratio: [0.8, 1.25]
+  hflip: 0.0            # mirrored text is not a realistic input
+  color_jitter: 0.1
+  grayscale: 0.0
+  blur: 0.0             # blur would erase finishing / sharpness cues
+  erasing: 0.1
+
+train:                  # torch models (cnn / patches / fusion)
+  epochs: 25
+  lr: 3.0e-4
+  weight_decay: 0.05
+  warmup_epochs: 1
+  freeze_backbone_epochs: 1
+  label_smoothing: 0.05
+  class_weighted_loss: true
+  monitor: roc_auc      # val metric for the best epoch + early stopping (ties -> lower val loss)
+  patience: 7
+  amp: true
+  grad_clip: 1.0
+
+frozen:                 # MLP head on frozen foundation-model embeddings
+  epochs: 400
+  patience: 40
+  lr: 1.0e-3
+  weight_decay: 0.05
+
+model_defaults: {batch_size: 32, head_hidden: 256, head_dropout: 0.3, drop_rate: 0.2}
+
+models:                 # heavy first so both GPUs finish together
+  # baseline (preferred architecture): EfficientNet-B0 + MLP head, whole card
+  - {name: effb0_mlp,          type: cnn, timm: efficientnet_b0.ra_in1k, view: full, batch_size: 48}
+  # same model, outlet name / logo / URL / QR greyed out -> judges the design, not the brand
+  - {name: effb0_mlp_masked,   type: cnn, timm: efficientnet_b0.ra_in1k, view: masked, batch_size: 48}
+  # stronger CNNs on the masked card (higher resolution for finishing detail)
+  - {name: effv2s_masked_hr,   type: cnn, timm: tf_efficientnetv2_s.in21k_ft_in1k, view: masked_hr, batch_size: 16, lr: 1.0e-4}
+  - {name: convnext_t_masked,  type: cnn, timm: convnext_tiny.in12k_ft_in1k, view: masked, lr: 1.0e-4}
+  # editing / compression traces: native-resolution patches + SRM noise residuals, image score = mean over patches
+  - {name: srm_patches_effb0,  type: patches, timm: efficientnet_b0.ra_in1k, view: patches, srm: true, k_train: 2}
+  # multi-stream: masked card + part crops (title, photo, date, ad) through one shared EfficientNet-B0 -> MLP
+  - {name: fusion_effb0,       type: fusion, timm: efficientnet_b0.ra_in1k, view: masked, crops_view: crops, batch_size: 24, head_hidden: 512}
+  # frozen self-supervised / vision-language features + MLP head (cheap, often the most robust)
+  - {name: dinov2_b_mlp,       type: frozen, timm: vit_base_patch14_dinov2.lvd142m, view: masked_hr, img_size: 448, timm_kwargs: {img_size: 448}}
+  - {name: siglip_b_mlp,       type: frozen, timm: vit_base_patch16_siglip_384.webli, view: masked, img_size: 384}
+  # interpretable: JPEG encoding, sharpness, noise, blockiness, colour, flat areas, part layout -> gradient boosting
+  - {name: design_gbm,         type: features, max_iter: 500, learning_rate: 0.05, max_leaf_nodes: 15}
+
+preferred: effb0_mlp_masked       # highlighted + frozen by finalize("preferred"); null = validation auto pick
+selection: {metric: val_roc_auc, tolerance: 0.005, cost: gpu_fp16_bs1_ms}
+
+loso:                   # leave-one-outlet-out: is the learned cue transferable to an outlet never seen in training?
+  enabled: true
+  models: [effb0_mlp, effb0_mlp_masked, srm_patches_effb0, dinov2_b_mlp, design_gbm]
+  sources: null         # null = every outlet in the data
+  epochs: 15            # torch models per fold (cheaper than the main run)
+
+compare:
+  mask_pairs: [[effb0_mlp, effb0_mlp_masked]]   # same model with / without branding -> effect table
+
+eval:
+  operating_point: max_f1   # threshold chosen on VALIDATION (max_f1 | 0.5 | recall@0.95)
+  bootstrap: 1000
+
+viz:
+  progress: auto
+  live_plot: true
+  show_dataset: true
+  show_per_model: [history]     # any of: history, confusion, roc_pr, calibration, errors, gradcam, importance
+  panel_groups: [1, 2, 3, 4]
+  pdf: true
+  show_panels: true
+  samples_per_class: 6
+  cam_stat_images: 200          # test images used for the Grad-CAM branding-attention statistic
+  view_examples: [full, masked, patches, crops]

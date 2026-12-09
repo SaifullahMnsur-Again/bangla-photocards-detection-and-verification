@@ -26,6 +26,15 @@ def _set_backbone_trainable(model, trainable: bool) -> None:
             p.requires_grad = trainable
 
 
+def to_device(x, device):
+    """Tensor, or dict / tuple of tensors (multi-input models), moved to `device`."""
+    if isinstance(x, dict):
+        return {k: to_device(v, device) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return type(x)(to_device(v, device) for v in x)
+    return x.to(device, non_blocking=True)
+
+
 def progress(iterable, desc: str = "", total: int | None = None, mode: str = "auto", leave: bool = False):
     """Live progress bar. mode: auto (widget in notebooks, text elsewhere) | text | off."""
     if mode == "off":
@@ -51,7 +60,7 @@ def predict_proba(model, loader, device, amp: bool = True, desc: str = "",
     ys, ps, loss_sum, n = [], [], 0.0, 0
     with torch.inference_mode():
         for x, y in progress(loader, desc or "eval", len(loader), progress_mode):
-            x = x.to(device, non_blocking=True)
+            x = to_device(x, device)
             y = y.to(device, non_blocking=True)
             with torch.autocast(device.type, dtype=torch.float16, enabled=amp and device.type == "cuda"):
                 logits = model(x)
@@ -129,7 +138,7 @@ def train_classifier(model, loaders: dict, tcfg: dict, out_dir: str | Path, devi
         bar = progress(loaders["train"], f"{name} ep {ep}/{epochs}" + (" [head only]" if frozen else ""),
                        len(loaders["train"]), pmode)
         for step, (x, y) in enumerate(bar):
-            x = x.to(device, non_blocking=True)
+            x = to_device(x, device)
             y = y.to(device, non_blocking=True)
             with torch.autocast(device.type, dtype=torch.float16, enabled=amp):
                 logits = model(x)

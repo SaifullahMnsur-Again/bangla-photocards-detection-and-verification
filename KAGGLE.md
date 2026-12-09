@@ -268,3 +268,55 @@ research/phase2_detection/
   final/detector/  the chosen detector's figures + comparison/
   NOTES.md, selection.json, environment.json, config_resolved.yaml
 ```
+
+# Phase 3 — A4i: does the card look real or fake?
+
+## What Kaggle needs
+
+| What | Where |
+|---|---|
+| Notebook | `phases/phase3_authenticity/phase3_authenticity.ipynb` (File → Import Notebook) |
+| Dataset (input) | `classification-detection-dataset-v1` (same upload as phase 2) |
+| Accelerator | GPU T4 ×2 |
+| Internet | **On** (GitHub clone, pretrained weights for EfficientNet / ConvNeXt / DINOv2 / SigLIP) |
+
+No phase 1 or phase 2 outputs are needed: the branding boxes and part crops come from the dataset's own box labels.
+
+## Run 1: quick test (about 15 minutes, interactive)
+1. Import the notebook, attach the dataset, set GPU T4 ×2 and Internet on.
+2. In the config cell set `QUICK_TEST = True` (20 % of the data, 2 epochs, 2 epochs per LOSO fold).
+3. Run all. Results go to `outputs/phase3_authenticity_debug/` and `research/phase3_authenticity_debug/`,
+   never mixed with the real run.
+4. Send back `outputs/phase3_authenticity_debug/run.log` and any `error.json`.
+
+## Run 2: full (about 2–3 hours)
+`QUICK_TEST = False`, then **Save Version → Save & Run All (Commit)**. Download the zips from the version's Output tab
+and unzip them into the repo root (see the table at the top).
+
+## What runs
+- **9 models** on the dataset split, two at a time (one per T4): EfficientNet-B0 + MLP on the whole card and on the
+  branding-masked card, EfficientNetV2-S (512 px) and ConvNeXt-T on the masked card, native-resolution SRM patches,
+  card + part-crop fusion, DINOv2-B and SigLIP-B embeddings + MLP, design features + gradient boosting.
+- **Leave-one-outlet-out:** 5 models × 5 outlets, 15 epochs per fold.
+- Speed (GPU fp16, batch 1 and 32) for every model, one at a time after training.
+
+## What to send back
+- `research/phase3_authenticity/tables/auth_leaderboard.md`, `loso_pooled.md`, `loso_folds.md`, `auth_masking_effect.md`
+- `research/phase3_authenticity/dataset/design_feature_auc_train.md`
+- any `FAILED` lines, `error.json` or warnings from `outputs/phase3_authenticity/run.log`
+
+## Where things end up (`/kaggle/working`)
+```
+outputs/phase3_authenticity/
+  auth_images.csv, run.log
+  models/<model>/   best.pt | head.pt + head_norm.npz | model.joblib, history.csv, predictions.csv, metrics.json
+  loso/<model>/<outlet>/   the same per leave-one-outlet-out fold
+  embeddings/       frozen DINOv2 / SigLIP features (reused by every fold)
+  final/model/      chosen weights + selection.json (threshold)
+research/phase3_authenticity/
+  dataset/   composition, outlets, design-feature separability, samples, model-input views
+  tables/    leaderboard (+ CIs), McNemar, per-outlet accuracy, masking effect, LOSO folds / pooled
+  figures/   metric bars, cost, Pareto, ROC/PR, validation curves, branding attention, LOSO
+  models/<model>/  history, confusion, ROC/PR, calibration, errors, Grad-CAM, feature importance
+  final/model/, NOTES.md, selection.json, environment.json, config_resolved.yaml
+```

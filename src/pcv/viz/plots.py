@@ -206,7 +206,8 @@ def plot_roc_pr(curves: dict[str, tuple], out: Path, title: str, show=False):
     return emit([Panel("roc", "ROC", roc, (5.4, 4.4)), Panel("pr", "Precision–Recall", pr, (5.4, 4.4))], out, title, show)
 
 
-def plot_calibration_and_scores(y, p, threshold: float, out: Path, title: str, show=False, n_bins: int = 10):
+def plot_calibration_and_scores(y, p, threshold: float, out: Path, title: str, show=False, n_bins: int = 10,
+                                labels=("not photocard", "photocard")):
     y, p = np.asarray(y), np.asarray(p)
 
     def rel(a):
@@ -220,16 +221,16 @@ def plot_calibration_and_scores(y, p, threshold: float, out: Path, title: str, s
                 ys.append(y[m].mean())
         a.plot([0, 1], [0, 1], color=AXIS, ls="--", lw=1, label="perfect")
         a.plot(xs, ys, color=series_color(0), marker="o", label="model")
-        a.set(xlabel="mean predicted P(photocard)", ylabel="observed fraction photocard", xlim=(0, 1), ylim=(0, 1))
+        a.set(xlabel=f"mean predicted P({labels[1]})", ylabel=f"observed fraction {labels[1]}", xlim=(0, 1), ylim=(0, 1))
         a.legend()
 
     def hist(a):
-        for j, (lbl, k) in enumerate([("not photocard", 0), ("photocard", 1)]):
+        for j, (lbl, k) in enumerate([(labels[0], 0), (labels[1], 1)]):
             a.hist(p[y == k], bins=40, range=(0, 1), color=series_color(j), alpha=0.75, label=lbl)
         a.axvline(threshold, color=INK, ls="--", lw=1)
         a.set_yscale("log")
         a.text(threshold, a.get_ylim()[1] * 0.8, f" thr {threshold:.3f}", color=INK, fontsize=8, va="top")
-        a.set(xlabel="P(photocard)", ylabel="count (log)")
+        a.set(xlabel=f"P({labels[1]})", ylabel="count (log)")
         a.legend()
 
     return emit([Panel("reliability", "Reliability diagram", rel), Panel("scores", "Score distribution (test)", hist)],

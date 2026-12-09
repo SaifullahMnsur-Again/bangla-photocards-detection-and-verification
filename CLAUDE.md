@@ -37,6 +37,8 @@ Research project: verify news photocards — (1) is it a photocard, (2) is the c
 - Phase 1 uses only `photocard-or-not-dataset` (own seeded stratified split; no dependency on v1).
 - Phase 2 uses `classification-detection-dataset-v1` (its own split, all 11 classes kept). Detectors run as
   subprocesses (`pcv.train.det_worker`, one per GPU); every backend is scored by `pcv.eval.det_metrics`.
+- Phase 3 judges how a card LOOKS (design, finishing, editing traces), not which outlet it is: label `is_fake`
+  from v1 metadata.csv, its own split; branding-masked views; leave-one-outlet-out next to the given split.
 1. Edit modules in `src/pcv/`, commit, push.
 2. User runs the phase notebook on Kaggle (only the image dataset is attached).
 3. User unzips the downloads into the repo root (`research/<phase>` committed; `outputs/<phase>` ignored, incl.
