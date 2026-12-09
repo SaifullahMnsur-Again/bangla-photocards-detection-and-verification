@@ -25,7 +25,7 @@ detectors:
   patience: 25                  # early stopping on validation
   batch: 16
   debug_epochs: 3               # cap used when data.debug_fraction is set
-  preferred: null               # e.g. rtdetr_l — highlighted + frozen by finalize("preferred"); null = validation auto pick
+  preferred: rtdetr_l           # highlighted + frozen by finalize("preferred"); null = validation auto pick
   selection: {metric: val_map, tolerance: 0.01, cost: gpu_fp16_e2e_median_ms}
   args: {mosaic: 1.0, close_mosaic: 10, degrees: 0.0, fliplr: 0.0}   # ultralytics train() overrides (no mirroring: text)
   # Hugging Face RT-DETRv2 only:
@@ -34,7 +34,7 @@ detectors:
   weight_decay: 1.0e-4
   augment: {crop_p: 0.5, crop_min_area: 0.6, min_visible: 0.6, color_jitter: 0.3}
   models:                       # heavy first, so both GPUs finish at about the same time
-    - {name: rtdetr_l,     weights: rtdetr-l.pt, epochs: 80, batch: 8, args: {optimizer: AdamW, lr0: 1.0e-4}}
+    - {name: rtdetr_l,     weights: rtdetr-l.pt, epochs: 100, patience: 30, batch: 8, args: {optimizer: AdamW, lr0: 1.0e-4}}
     - {name: rtdetrv2_r50, backend: hf, weights: PekingU/rtdetr_v2_r50vd, epochs: 60, batch: 8, patience: 15}
     - {name: yolo11m,      weights: yolo11m.pt}
     - {name: yolo11s_960,  weights: yolo11s.pt, img_size: 960, batch: 8}
@@ -47,27 +47,29 @@ eval:
   bootstrap: 500                # image-level bootstrap resamples (CIs, paired model differences)
   rare_min_gt: 20               # classes with fewer TEST instances are excluded from mAP_common
 
-inference:                      # end-to-end (preprocess + model + postprocess) on real test images, one model at a time
+inference:                      # end-to-end (preprocess + model + postprocess) on real test images, one model at a time, GPU
   n_images: 20
-  gpu_runs: 50                  # bs 1, fp32 and fp16 (+ batch-16 throughput)
-  cpu_threads: [1, 4]           # each in a fresh process with all GPUs hidden
+  gpu_runs: 50                  # bs 1, fp32 and fp16 (+ batch-16 throughput); params / FLOPs measured on the GPU too
+  cpu_threads: []               # optional CPU latency, e.g. [1, 4] (fresh process, GPUs hidden); off: GPU deployment
   cpu_runs: 15
 
 ocr:
-  engines: [easyocr, tesseract, tesseract_best]
+  engines: [easyocr, easyocr_beam]          # GPU engines (EasyOCR greedy vs beam-search CTC decoding)
   engine_args:
-    easyocr: {langs: [bn, en]}
-    tesseract: {lang: ben+eng}
-    tesseract_best: {lang: ben+eng}
+    easyocr: {kind: easyocr, langs: [bn, en], decoder: greedy, batch_size: 16}
+    easyocr_beam: {kind: easyocr, langs: [bn, en], decoder: beamsearch, beam_width: 5, batch_size: 16}
+    # CPU-only baselines (opt-in: add to `engines`, needs apt tesseract-ocr tesseract-ocr-ben + pip pytesseract)
+    tesseract: {kind: tesseract, lang: ben+eng}
+    tesseract_best: {kind: tesseract_best, lang: ben+eng}
   classes: [source, title, text, date, url, ad, speaker]   # parts that carry text
   compare_split: test           # engines are compared on GROUND-TRUTH crops of this split
   pad: 0.04                     # crop padding, fraction of the box size
   max_crops_per_class: null     # cap for quick runs
-  cpu_workers: 4                # parallel Tesseract processes
+  cpu_workers: 4                # parallel Tesseract processes (opt-in CPU engines only; 1 OpenMP thread each)
   gold_csv: research/phase2_detection/ocr/ocr_gold.csv     # hand-checked text (optional) -> CER / WER
   gold_per_class: 20            # crops per class in the gold template
   gallery_per_class: 6
-  preferred: null               # e.g. easyocr; null = auto (gold CER if available, else inter-engine agreement)
+  preferred: easyocr            # null = auto (gold CER if available, else inter-engine agreement)
 
 extract:                        # final detector + OCR on every image -> parts for phases 3-4
   pad: 0.04
@@ -85,4 +87,5 @@ viz:
   samples: 6                    # ground-truth sample images
   gallery: 4                    # random + hardest test images per model
   panel_groups: [1, 2, 3, 4]    # every statistics figure also saved solo and in groups of 2/3/4
+  show_panels: true             # also display every panel of a shown figure individually
   pdf: true

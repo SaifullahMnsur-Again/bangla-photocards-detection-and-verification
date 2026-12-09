@@ -10,6 +10,8 @@ A figure is a list of ``Panel`` (each draws onto one Axes). ``emit`` saves:
 
 so the same statistic can go into a paper column (solo), a two-column row (pairs), a slide (3/4),
 or an appendix (all). Group sizes and PDF output are configurable via ``configure``.
+With ``show_panels`` (default on), a figure shown in the notebook is followed by each of its panels
+rendered on its own, so every statistic can be read individually as well as side by side.
 """
 from __future__ import annotations
 
@@ -20,10 +22,12 @@ from typing import Callable
 
 from .style import PLOT_LOCK, plt, save
 
-SETTINGS = {"groups": [1, 2, 3, 4], "pdf": True}
+SETTINGS = {"groups": [1, 2, 3, 4], "pdf": True, "show_panels": True}
 
 
-def configure(groups=None, pdf=None) -> None:
+def configure(groups=None, pdf=None, show_panels=None) -> None:
+    if show_panels is not None:
+        SETTINGS["show_panels"] = bool(show_panels)
     if groups is not None:
         SETTINGS["groups"] = sorted({int(g) for g in groups if 1 <= int(g) <= 4})
     if pdf is not None:
@@ -77,12 +81,13 @@ def emit(panels: list[Panel], out: Path, title: str | None = None, show: bool = 
         if n == 1:
             return main
         pdir = out.parent / "panels"
+        solo = 1 in SETTINGS["groups"] or (show and SETTINGS["show_panels"])
+        if solo:
+            for p in panels:
+                save(_figure([p], f"{title} — {p.title}" if title else None), pdir / f"{out.name}__{p.key}",
+                     show and SETTINGS["show_panels"], pdf=pdf)
         for k in SETTINGS["groups"]:
-            if k == 1:
-                for p in panels:
-                    save(_figure([p], f"{title} — {p.title}" if title else None), pdir / f"{out.name}__{p.key}",
-                         pdf=pdf)
-            elif k < n:
+            if 1 < k < n:
                 for j, i in enumerate(range(0, n, k), 1):
                     chunk = panels[i:i + k]
                     if len(chunk) < 2:

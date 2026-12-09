@@ -1,9 +1,10 @@
 """OCR of cropped photocard parts (Bengali + English): engines, comparison statistics, gold-text scoring.
 
-Engines (pluggable, ``make_engine(name, cfg)``):
-    easyocr         EasyOCR, languages ["bn", "en"], GPU
-    tesseract       Tesseract 5 LSTM, "ben+eng", distro (tessdata_fast) models, CPU
-    tesseract_best  Tesseract 5 LSTM, "ben+eng", tessdata_best models (downloaded once), CPU
+Engines (pluggable, ``make_engine(name, cfg)``; ``cfg["kind"]`` selects the implementation):
+    easyocr         EasyOCR (PyTorch, GPU), languages ["bn", "en"]; CTC decoder greedy or beamsearch
+    tesseract       Tesseract 5 LSTM, "ben+eng", distro (tessdata_fast) models, CPU (optional baseline)
+    tesseract_best  Tesseract 5 LSTM, "ben+eng", tessdata_best models (downloaded once), CPU (optional baseline)
+Edit distances use rapidfuzz (C++) when installed, a pure-Python fallback otherwise.
 
 Without ground-truth text the comparison reports what can be measured honestly: speed per crop,
 empty-output rate, engine confidence, script mix (Bengali / Latin / digits) and agreement between
@@ -16,6 +17,7 @@ from __future__ import annotations
 import base64
 import html
 import io
+import os
 import re
 import time
 import unicodedata
@@ -36,13 +38,15 @@ def norm(t) -> str:
     return re.sub(r"\s+", " ", unicodedata.normalize("NFC", t)).strip()
 
 
-def levenshtein(a, b) -> int:
-    try:
-        from rapidfuzz.distance import Levenshtein
+try:  # C++ implementation (strings and token lists)
+    from rapidfuzz.distance import Levenshtein as _RF
+except ImportError:  # pragma: no cover
+    _RF = None
 
-        return int(Levenshtein.distance(a, b))
-    except ImportError:
-        pass
+
+def levenshtein(a, b) -> int:
+    if _RF is not None:
+        return int(_RF.distance(a, b))
     if len(a) < len(b):
         a, b = b, a
     prev = list(range(len(b) + 1))
@@ -95,9 +99,11 @@ class EasyOCREngine:
 
         self.name = cfg.get("name", "easyocr")
         self.reader = easyocr.Reader(list(cfg.get("langs", ["bn", "en"])), gpu=torch.cuda.is_available(), verbose=False)
+        self.kw = {"decoder": str(cfg.get("decoder", "greedy")), "beamWidth": int(cfg.get("beam_width", 5)),
+                   "batch_size": int(cfg.get("batch_size", 16))}  # batch_size: text lines recognised per GPU batch
 
     def read(self, im, cls: str | None = None) -> tuple[str, float]:
-        res = self.reader.readtext(np.asarray(prepare_crop(im)), detail=1, paragraph=False)
+        res = self.reader.readtext(np.asarray(prepare_crop(im)), detail=1, paragraph=False, **self.kw)
         if not res:
             return "", float("nan")
         items = []
@@ -120,6 +126,7 @@ class TesseractEngine:
 
         if not shutil.which("tesseract"):
             raise RuntimeError("tesseract binary not found (apt-get install tesseract-ocr tesseract-ocr-ben)")
+        os.environ.setdefault("OMP_THREAD_LIMIT", "1")  # parallel crops, not threads inside one tesseract call
         self.pt = pytesseract
         self.name = cfg.get("name", "tesseract")
         self.lang = cfg.get("lang", "ben+eng")

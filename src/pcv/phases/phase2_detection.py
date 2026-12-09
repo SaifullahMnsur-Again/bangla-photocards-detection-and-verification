@@ -7,7 +7,7 @@ Notebook flow (each step is one call):
     board = p2.compare(ctx)                  # leaderboards, per-class AP, paired bootstrap, Pareto, speed
     p2.finalize(ctx, detector="preferred")   # freeze the detector (config choice | "auto" | a model name)
     p2.run_ocr(ctx)                          # OCR engines on ground-truth TEST crops: speed, agreement, CER
-    p2.extract_parts(ctx, ocr="auto")        # final detector + OCR on every image -> parts for phases 3-4
+    p2.extract_parts(ctx, ocr="preferred")   # final detector + OCR on every image -> parts for phases 3-4
     files = p2.package(ctx)
 
 All detectors are scored by ONE evaluator (pcv.eval.det_metrics, COCO protocol) on their raw
@@ -39,8 +39,12 @@ from ..viz import det_plots as DP
 from ..viz import plots as P
 
 C = len(CLASS_NAMES)
-PROFILE_VERSION = 1  # bump to re-run the speed benchmarks of cached models
+PROFILE_VERSION = 2  # bump to re-run the speed benchmarks of cached models
 TITLE = "Phase 2 — A3 photocard part detection + OCR"
+
+# reduced setting for a pipeline check (15 % of every split, 3 epochs per detector, fewer resamples / timing runs)
+QUICK_TEST = {"data.debug_fraction": 0.15, "detectors.debug_epochs": 3, "eval.bootstrap": 100,
+              "inference.gpu_runs": 10, "inference.cpu_runs": 3, "ocr.max_crops_per_class": 15}
 
 
 @dataclass
@@ -112,7 +116,8 @@ def prepare(cfg: Cfg) -> Phase2:
     save_config(cfg, J.root / "config_resolved.yaml")
     from ..viz import panels as _panels
 
-    _panels.configure(groups=cfg.get_path("viz.panel_groups", [1, 2, 3, 4]), pdf=cfg.get_path("viz.pdf", True))
+    _panels.configure(groups=cfg.get_path("viz.panel_groups", [1, 2, 3, 4]), pdf=cfg.get_path("viz.pdf", True),
+                      show_panels=cfg.get_path("viz.show_panels", True))
     show = bool(cfg.get_path("viz.show_dataset", True))
 
     root = DD.resolve_det_root(cfg.data)
@@ -407,7 +412,7 @@ def profile_model(ctx: Phase2, spec: dict) -> dict:
         R.run_jobs([job], ["0"], poll=1.0)
         r = R.result(job)
         prof.update(r or {"gpu_error": (R.error(job) or {}).get("error", "unknown")})
-    for i, t in enumerate(icfg.get("cpu_threads", [1, 4])):
+    for i, t in enumerate(icfg.get("cpu_threads", []) or []):
         log.info(f"  [{name}] CPU end-to-end latency, {t} thread(s) ...")
         job = {**base, "mode": "cpu", "job_name": f"profile_cpu{t}", "threads": int(t), "runs": int(icfg.get("cpu_runs", 15)),
                "flops": i == 0}
@@ -423,10 +428,11 @@ def profile_model(ctx: Phase2, spec: dict) -> dict:
         v = prof.get(k)
         return fmt.format(v) if isinstance(v, (int, float)) and v == v else "–"
 
+    cpu = "".join(f" | CPU {t} thread(s) {f(f'cpu{t}_e2e_median_ms', '{:.0f}')} ms" for t in icfg.get("cpu_threads", []) or [])
     log.info(f"  [{name}] {f('params_M', '{:.1f}')} M params, {f('gflops', '{:.0f}')} GFLOPs | GPU 1 img fp16 "
              f"{f('gpu_fp16_e2e_median_ms')} ms / fp32 {f('gpu_fp32_e2e_median_ms')} ms, batch-16 "
-             f"{f('gpu_fp16_bs16_imgs_s', '{:.0f}')} img/s | CPU 1 thread {f('cpu1_e2e_median_ms', '{:.0f}')} ms, "
-             f"4 threads {f('cpu4_e2e_median_ms', '{:.0f}')} ms | load {f('cpu1_load_s', '{:.2f}')} s")
+             f"{f('gpu_fp16_bs16_imgs_s', '{:.0f}')} img/s, {f('gpu_fp16_mem_mb', '{:.0f}')} MB | load "
+             f"{f('gpu_load_s', '{:.2f}')} s{cpu}")
     for k in [k for k in prof if k.endswith("_error")]:
         log.warning(f"  [{name}] {k}: {prof[k]}")
     return full
@@ -437,7 +443,7 @@ BOARD_COLS = ["model", "backend", "img_size", "params_M", "gflops", "size_mb", "
               "test_map_ci_lo", "test_map_ci_hi", "test_map50", "test_map75", "test_map_small", "test_map_medium",
               "test_map_large", "test_map_common", "test_precision", "test_recall", "test_f1", "test_macro_f1",
               "test_mean_iou_tp50", "gpu_fp16_e2e_median_ms", "gpu_fp32_e2e_median_ms", "gpu_fp16_bs16_imgs_s",
-              "cpu1_e2e_median_ms", "cpu4_e2e_median_ms", "cpu1_load_s", "cpu1_rss_mb", "train_time_s", "epochs_run",
+              "gpu_fp16_mem_mb", "gpu_load_s", "cpu1_e2e_median_ms", "cpu4_e2e_median_ms", "train_time_s", "epochs_run",
               "best_epoch"]
 
 
@@ -578,10 +584,10 @@ def finalize(ctx: Phase2, detector: str = "preferred", show: bool = True) -> dic
 
             s = full["summary"]
             _display(Markdown(f"### Final detector: `{name}`\n\n_{why}_"))
-            keys = ["model", "img_size", "params_M", "val_map", "test_map", "test_map_ci_lo", "test_map_ci_hi", "test_map50",
-                    "test_precision", "test_recall", "test_f1", "gpu_fp16_e2e_median_ms", "cpu1_e2e_median_ms",
-                    "cpu4_e2e_median_ms"]
-            _display(pd.DataFrame([{k: s.get(k) for k in keys}]).round(4).T.rename(columns={0: name}))
+            keys = ["model", "img_size", "params_M", "gflops", "val_map", "test_map", "test_map_ci_lo", "test_map_ci_hi",
+                    "test_map50", "test_precision", "test_recall", "test_f1", "gpu_fp16_e2e_median_ms",
+                    "gpu_fp32_e2e_median_ms", "gpu_fp16_bs16_imgs_s", "cpu1_e2e_median_ms", "cpu4_e2e_median_ms"]
+            _display(pd.DataFrame([{k: s[k] for k in keys if s.get(k) is not None}]).round(4).T.rename(columns={0: name}))
             for f in ("per_class", "history", "confusion", "gallery_random"):
                 p = rdst / f"{f}.png"
                 if p.exists():
@@ -614,8 +620,7 @@ def gt_crops(ctx: Phase2, split: str, classes: list[str], pad: float = 0.04, max
     b = ctx.boxes[(ctx.boxes.split == split) & ctx.boxes.name.isin(classes)].copy()
     b["k"] = b.groupby("image_id").cumcount()
     if max_per_class:
-        b = (b.groupby("name", group_keys=False)
-              .apply(lambda g: g.sample(min(len(g), max_per_class), random_state=seed)) if len(b) else b)
+        b = b.sample(frac=1.0, random_state=seed).groupby("name").head(int(max_per_class))
     paths = ctx.images.set_index("image_id").path
 
     def one(item):
@@ -631,7 +636,7 @@ def gt_crops(ctx: Phase2, split: str, classes: list[str], pad: float = 0.04, max
 
 def _engine_cfgs(ocfg: dict, engines) -> list[tuple[str, dict]]:
     out = []
-    for e in engines or ocfg.get("engines", ["easyocr", "tesseract", "tesseract_best"]):
+    for e in engines or ocfg.get("engines", ["easyocr"]):
         if isinstance(e, dict):
             out.append((e["name"], e))
         else:
@@ -648,7 +653,8 @@ def _run_engine(ctx: Phase2, ename: str, ecfg: dict, crops: list[dict]):
     t = time.time()
     eng = O.make_engine(ename, ecfg)
     ctx.logger.info(f"[ocr] {ename}: loaded in {time.time() - t:.1f}s, reading {len(crops)} crops ...")
-    workers = 1 if ename.startswith("easyocr") else int(ctx.cfg.get_path("ocr.cpu_workers", os.cpu_count() or 2))
+    cpu_engine = str(ecfg.get("kind", ename)).startswith("tesseract")  # GPU engines run one crop at a time
+    workers = int(ctx.cfg.get_path("ocr.cpu_workers", os.cpu_count() or 2)) if cpu_engine else 1
     mode = ctx.cfg.get_path("viz.progress", "auto")
     df = O.run_engine(eng, crops, workers, progress=lambda it: progress(it, f"ocr {ename}", len(crops), mode, leave=True))
     del eng
@@ -737,20 +743,19 @@ def run_ocr(ctx: Phase2, engines: list | None = None, show: bool = True) -> pd.D
 
 # ====================================================================== part extraction
 def _nms(df: pd.DataFrame, iou: float) -> pd.DataFrame:
-    """Class-wise NMS per image (RT-DETR outputs are not NMS-ed)."""
-    keep = []
-    for _, g in df.groupby(["image_id", "cls"]):
-        g = g.sort_values("score", ascending=False)
-        b = g[["x1", "y1", "x2", "y2"]].to_numpy(float)
-        alive = np.ones(len(g), bool)
-        for i in range(len(g)):
-            if not alive[i]:
-                continue
-            keep.append(g.index[i])
-            if i + 1 < len(g):
-                ov = DM.iou_matrix(b[i:i + 1], b[i + 1:])[0]
-                alive[i + 1:] &= ov <= iou
-    return df.loc[keep]
+    """Class-wise NMS per image (RT-DETR outputs are not NMS-ed): torchvision batched_nms (C++/CUDA kernel),
+    one group per (image, class)."""
+    if df.empty:
+        return df
+    import torch
+    from torchvision.ops import batched_nms
+
+    dev = "cuda" if torch.cuda.is_available() else "cpu"
+    grp = df.groupby(["image_id", "cls"]).ngroup().to_numpy()
+    keep = batched_nms(torch.as_tensor(df[["x1", "y1", "x2", "y2"]].to_numpy(np.float32), device=dev),
+                       torch.as_tensor(df.score.to_numpy(np.float32), device=dev),
+                       torch.as_tensor(grp, device=dev), float(iou)).cpu().numpy()
+    return df.iloc[np.sort(keep)]
 
 
 def extract_parts(ctx: Phase2, ocr: str = "preferred", splits=("train", "val", "test"), show: bool = True) -> pd.DataFrame:
@@ -780,8 +785,10 @@ def extract_parts(ctx: Phase2, ocr: str = "preferred", splits=("train", "val", "
     pred = _nms(pred, float(ecfg.get("nms_iou", 0.6))).copy()
     maxk = {CLASS_NAMES.index(k): int(v) for k, v in (ecfg.get("max_per_image", {}) or {}).items()}
     if maxk:
-        pred = (pred.sort_values("score", ascending=False).groupby(["image_id", "cls"], group_keys=False)
-                .apply(lambda g: g.head(maxk.get(int(g.name[1]), len(g))))).copy()
+        pred = pred.sort_values("score", ascending=False)
+        rank = pred.groupby(["image_id", "cls"]).cumcount().to_numpy()
+        cap = pred.cls.map(lambda c: maxk.get(int(c), np.iinfo(np.int64).max)).to_numpy()
+        pred = pred[rank < cap].copy()
     pred["name"] = pred.cls.map(lambda c: CLASS_NAMES[int(c)])
     meta = ims.set_index("image_id")
     pred = pred.sort_values(["image_id", "cls", "score"], ascending=[True, True, False]).reset_index(drop=True)

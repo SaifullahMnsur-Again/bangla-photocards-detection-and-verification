@@ -34,6 +34,8 @@ from ..utils import get_device, get_logger, load_json, save_json, seed_everythin
 from ..viz import plots as P
 
 TIERS = ("edge", "server")
+# reduced setting for a pipeline check (15 % of the data, 2 epochs, fewer bootstrap resamples)
+QUICK_TEST = {"data.debug_fraction": 0.15, "train.epochs": 2, "eval.bootstrap": 100}
 INFERENCE_VERSION = 2  # bump to re-run inference benchmarks on cached models
 
 
@@ -89,7 +91,8 @@ def prepare(cfg: Cfg) -> Phase1:
     show = cfg.get_path("viz.show_dataset", True)
     from ..viz import panels as _panels
 
-    _panels.configure(groups=cfg.get_path("viz.panel_groups", [1, 2, 3, 4]), pdf=cfg.get_path("viz.pdf", True))
+    _panels.configure(groups=cfg.get_path("viz.panel_groups", [1, 2, 3, 4]), pdf=cfg.get_path("viz.pdf", True),
+                      show_panels=cfg.get_path("viz.show_panels", True))
 
     dcfg = cfg.data
     po_root = resolve_photocard_or_not(dcfg)

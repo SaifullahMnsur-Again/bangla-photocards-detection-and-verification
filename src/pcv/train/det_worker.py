@@ -7,8 +7,8 @@ clean process. Progress goes to stdout as ``PCV|{json}`` lines (the parent tails
 modes
     train    train -> best weights, then predictions (conf 0.001) on every split in job["predict_splits"]
     predict  predictions for job["paths"] -> job["pred_csv"]
-    gpu      end-to-end latency (bs 1, fp32 + fp16) and batch-16 throughput on real images, params, FLOPs
-    cpu      end-to-end CPU latency with job["threads"] threads, load time, cold start, RAM
+    gpu      params, FLOPs, load time, end-to-end latency (bs 1, fp32 + fp16), batch-16 throughput, GPU memory
+    cpu      optional: end-to-end CPU latency with job["threads"] threads, load time, cold start, RAM
 Result / error: <out_dir>/<job_name>.result.json  or  <out_dir>/<job_name>.error.json
 """
 from __future__ import annotations
@@ -109,8 +109,22 @@ def run(job: dict) -> dict:
     if mode == "gpu":
         import torch
 
+        torch.backends.cudnn.benchmark = True  # fixed input size per model -> fastest cuDNN kernels
+        torch.cuda.synchronize()
+        t = time.perf_counter()
         det = D.load(spec, job["weights"], 0)
-        r = {"gpu_name": torch.cuda.get_device_name(0)}
+        torch.cuda.synchronize()
+        r = {"gpu_name": torch.cuda.get_device_name(0), "gpu_load_s": time.perf_counter() - t}
+        # before the first inference (ultralytics fuses conv+bn on its first predict)
+        core = det.core()
+        r.update({"params_M": sum(p.numel() for p in core.parameters()) / 1e6,
+                  "size_mb": sum(p.numel() * p.element_size() for p in core.parameters()) / 2**20,
+                  "gflops": _flops(core, S, "cuda")})
+        torch.cuda.synchronize()
+        t = time.perf_counter()
+        det.infer([images[0]], conf=0.25)
+        torch.cuda.synchronize()
+        r["gpu_first_ms"] = (time.perf_counter() - t) * 1e3
         for half in (False, True):
             tag = "fp16" if half else "fp32"
             torch.cuda.reset_peak_memory_stats()

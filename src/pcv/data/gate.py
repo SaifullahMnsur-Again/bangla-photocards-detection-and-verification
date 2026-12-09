@@ -34,8 +34,10 @@ SPLITS = ("train", "val", "test")
 
 # ---------------------------------------------------------------- helpers
 def _md5(path: Path) -> str:
-    h = hashlib.md5()
     with open(path, "rb") as f:
+        if hasattr(hashlib, "file_digest"):  # Python 3.11+: read + hash loop in C, GIL released
+            return hashlib.file_digest(f, "md5").hexdigest()
+        h = hashlib.md5()
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()

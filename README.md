@@ -27,7 +27,7 @@ src/pcv/                shared library (all logic)
   train/     classifier.py (AMP, early stopping, history), det_hf.py (RT-DETRv2 loop),
              det_worker.py + det_runner.py (one detector process per GPU, live progress)
   eval/      metrics.py (classification), inference.py (CPU/GPU/device impact), det_metrics.py (COCO mAP),
-             ocr.py (EasyOCR / Tesseract, agreement, CER/WER)
+             ocr.py (EasyOCR on GPU; optional Tesseract; agreement, CER/WER)
   viz/       style.py panels.py plots.py det_plots.py live.py gradcam.py
   report/    journal.py (writes paper material to research/)
   phases/    phase1_gate.py ...

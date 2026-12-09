@@ -9,7 +9,7 @@ crops + text for phases 3–4.
 | Detectors | `p2.run_detectors(ctx)` | 8 detectors trained 2 at a time (one per T4, separate processes), live epoch lines + chart, shared evaluation, speed benchmarks |
 | Compare | `p2.compare(ctx)` | leaderboard, per-class AP heatmap, paired bootstrap, Pareto, speed |
 | Final | `p2.finalize(ctx, detector="preferred")` | chosen detector (config / auto / name) |
-| OCR | `p2.run_ocr(ctx)` | EasyOCR vs Tesseract (fast/best) on ground-truth test crops; HTML gallery; gold template |
+| OCR | `p2.run_ocr(ctx)` | EasyOCR (greedy vs beam search, GPU) on ground-truth test crops; HTML gallery; gold template |
 | Parts | `p2.extract_parts(ctx, ocr="preferred")` | `outputs/phase2_detection/parts/{parts.csv, cards.csv, crops/}` |
 
 **Detectors** (`config.yaml → detectors.models`): YOLO11 n/s/m, YOLO11s @960 px, YOLOv8s, RT-DETR-l

@@ -35,12 +35,13 @@ and `non_photocard/`, wherever it is mounted.
 
 The notebook itself barely changes. Code changes reach Kaggle through `git push`. Re-import the
 notebook only if its cells change (I'll tell you).
-**Re-import now:** the final-selection cell changed (`finalize(ctx, edge="preferred", server="preferred")`).
+**Re-import now:** both notebooks were rewritten in a neutral, public style. The config cell is now
+`QUICK_TEST = False` plus an `OVERRIDES = {}` dict (any config key, e.g. `resume_from`, `force`, `viz.progress`).
 
-## Run 1: debug (about 15–20 minutes, interactive)
+## Run 1: quick test (about 15–20 minutes, interactive)
 
-The config cell ships with the debug line **on**:
-`"data.debug_fraction": 0.15, "train.epochs": 2, "eval.bootstrap": 100`.
+Set `QUICK_TEST = True` in the config cell (= `p1.QUICK_TEST`:
+`"data.debug_fraction": 0.15, "train.epochs": 2, "eval.bootstrap": 100`).
 
 **Run All**. Check:
 - the first cell prints the commit (`code: /kaggle/working/code <hash> <message>`) and 2 GPUs;
@@ -52,11 +53,11 @@ Debug results go to `*_debug` folders, so they never mix with the real run.
 
 ## Run 2: full
 
-1. Comment out the debug line in the config cell.
+1. Set `QUICK_TEST = False` in the config cell.
 2. **Save Version → Save & Run All (Commit)**. It runs in the background (12 h limit; expect
    about 1.5–2 h for 8 edge + 8 server models: training plus roughly 1–2 min of inference
    profiling per model).
-   To see progress bars in the saved log, add `"viz.progress": "text"` to the config cell first.
+   To see progress bars in the saved log, put `"viz.progress": "text"` in `OVERRIDES` first.
 
 ### How the run uses the hardware (`compute:` in config.yaml)
 - Images are decoded **once** (all 4 CPUs in parallel, about 1–2 min), cached at 320 px
@@ -75,8 +76,8 @@ Debug results go to `*_debug` folders, so they never mix with the real run.
    In an interactive session the last cell shows the same two files as download links.
 4. Unzip `research/phase1_gate/` from the results zip into this repo, then commit and push.
 
-If a run is cut off: add that version's output as an input and set
-`"resume_from": "/kaggle/input/<that-notebook>/outputs/phase1_gate"` in the config cell.
+If a run is cut off: add that version's output as an input and put
+`"resume_from": "/kaggle/input/<that-notebook>/outputs/phase1_gate"` in `OVERRIDES`.
 Finished models are restored and skipped.
 
 ## Preferred models
@@ -110,6 +111,7 @@ Every statistics figure is saved as the full figure, plus `panels/` variants:
 - `__g2_*`, `__g3_*`, `__g4_*`: groups of 2, 3 (one row) and 4 (2×2).
 
 All are saved as PNG and PDF; pick the layout that fits the venue (`viz.panel_groups`, `viz.pdf`).
+In the notebook, every displayed figure is followed by each of its panels on its own (`viz.show_panels`).
 Sample grids are larger and less dense: 4 per row, 8 per class, one grid per class plus a combined one.
 
 ## What to send back for the verdict
@@ -160,13 +162,23 @@ downloads/  phase1_gate_results.zip, phase1_gate_models.zip
 | Notebook | `phases/phase2_detection/phase2_detection.ipynb` (File → Import Notebook) |
 | Dataset (input) | `classification-detection-dataset-v1` (already uploaded). The code finds the folder containing `metadata.csv` and `train/images` |
 | Accelerator | GPU T4 ×2 |
-| Internet | **On**. Needed for the GitHub clone, `pip install ultralytics transformers easyocr pytesseract rapidfuzz`, `apt-get install tesseract-ocr tesseract-ocr-ben`, and pretrained weights (Ultralytics, Hugging Face `PekingU/rtdetr_v2_*`, EasyOCR, tessdata_best) |
+| Internet | **On**. Needed for the GitHub clone, `pip install ultralytics transformers easyocr rapidfuzz`, and pretrained weights (Ultralytics, Hugging Face `PekingU/rtdetr_v2_*`, EasyOCR) |
 
-## Run 1: debug (about 30 minutes, interactive)
+**Re-import the notebook:** it was rewritten (public style; `QUICK_TEST` / `OVERRIDES` config cell; no Tesseract install).
 
-The config cell ships with the debug line **on**: 15% of each split, 3 epochs per detector, short
-benchmarks, and at most 15 OCR crops per class. **Run All**, then check:
-- The bootstrap cell prints the commit, 2 GPUs, and `ben` in Tesseract's language list.
+## Defaults
+- **Preferred detector: RT-DETR-l** (`detectors.preferred`, 100 epochs, patience 30). All 8 detectors are still
+  trained and compared; the validation auto-suggestion is recorded next to the choice.
+- **Preferred OCR: EasyOCR** (`ocr.preferred`). Compared engines: EasyOCR greedy vs beam-search decoding, both on the GPU.
+  Tesseract (CPU) is an opt-in baseline: add `tesseract` / `tesseract_best` to `ocr.engines` and install
+  `apt-get install tesseract-ocr tesseract-ocr-ben` + `pip install pytesseract`.
+- **GPU-only inference statistics.** CPU latency is off (`inference.cpu_threads: []`); set e.g. `[1, 4]` to add it.
+
+## Run 1: quick test (about 20 minutes, interactive)
+
+Set `QUICK_TEST = True` in the config cell (= `p2.QUICK_TEST`: 15% of each split, 3 epochs per detector, short
+benchmarks, at most 15 OCR crops per class). **Run All**, then check:
+- The bootstrap cell prints the commit and 2 GPUs.
 - `prepare` prints the cleaning summary and the class table.
 - Every detector prints epoch lines (`[yolo11n] epoch 1/3 | ...`). Two models run at once.
 - There are no `FAILED` lines. A failing model is skipped. Its log is
@@ -175,15 +187,15 @@ benchmarks, and at most 15 OCR crops per class. **Run All**, then check:
 
 ## Run 2: full
 
-1. Comment out the debug line. Optionally set `"detectors.preferred"` / `"ocr.preferred"`.
-2. **Save Version → Save & Run All (Commit)**, adding `"viz.progress": "text"` for readable logs.
+1. Set `QUICK_TEST = False`.
+2. **Save Version → Save & Run All (Commit)**, with `"viz.progress": "text"` in `OVERRIDES` for readable logs.
    Expect about 3.5–4.5 h:
-   - training 8 detectors, two at a time: about 3 h;
-   - speed benchmarks: about 20 min;
-   - OCR comparison: about 10 min;
-   - part extraction on all 1,453 images: about 10 min.
+   - training 8 detectors, two at a time: about 3–3.5 h;
+   - GPU speed benchmarks: about 5 min;
+   - OCR comparison (GPU): a few minutes;
+   - part extraction on all 1,453 images: about 5–10 min.
 
-   If a run is cut off, set `"resume_from"` (same as phase 1). Finished models are skipped.
+   If a run is cut off, put `"resume_from"` in `OVERRIDES` (same as phase 1). Finished models are skipped.
 3. Download from the **Output** tab, or use the last cell's links:
    - `downloads/phase2_detection_results.zip`: research tables/figures/notes, histories, metrics, predictions and logs.
    - `downloads/phase2_detection_models.zip`: best weights of every detector, plus `final/detector/`.
@@ -195,9 +207,9 @@ benchmarks, and at most 15 OCR crops per class. **Run All**, then check:
 - Each detector trains in **its own process on one T4**, and two run at once. The notebook tails
   their logs, prints every epoch line, and redraws one live chart (validation mAP and training loss of every
   model in training). When a model finishes, it is evaluated while the other GPU keeps training.
-- Speed benchmarks run **after** training, one model at a time, in fresh processes: GPU fp32/fp16
-  at batch size 1 plus batch-16 throughput, then CPU with 1 and 4 threads and all GPUs hidden. Timing is
-  end-to-end (preprocess + model + postprocess) on real test images.
+- Speed benchmarks run **after** training, one model at a time, in a fresh process on one T4: params,
+  FLOPs, load time, cold first inference, fp32/fp16 latency at batch size 1, batch-16 throughput and GPU memory.
+  Timing is end-to-end (preprocess + model + postprocess) on real test images.
 
 ## OCR gold text (optional, recommended for the paper)
 `run_ocr` writes `research/phase2_detection/ocr/gold/ocr_gold_template.csv`: 20 crops per class, with
@@ -226,7 +238,7 @@ research/phase2_detection/
   dataset/   cleaning report, dropped boxes, duplicate images, class statistics, co-occurrence,
              dataset figures, box-centre heatmaps, ground-truth samples, class examples
   tables/    detector leaderboard, per-class AP (+ CIs), inference, paired bootstrap, OCR tables, parts coverage
-  figures/   accuracy bars, per-class heatmap, Pareto (GPU/CPU), curves, speed, OCR, parts
+  figures/   accuracy bars, per-class heatmap, Pareto (GPU latency), curves, speed, OCR, parts
              (figures/panels/ = solo + 2/3/4-panel layouts)
   models/<model>/  history, per-class AP, PR curves, confidence curves, confusion, AP by size,
                    random + hardest test galleries, per_image_errors.csv

@@ -87,16 +87,23 @@ def ultra_train(job: dict) -> Path:
     rows, last = [], [time.time()]
 
     def on_epoch(tr):
+        met = {k: float(v) for k, v in (getattr(tr, "metrics", None) or {}).items()}
+        ep = int(tr.epoch) + 1
+        # ultralytics fires on_fit_epoch_end once more after training, for the final validation of best.pt
+        # (no validation losses, epoch counter already past the last epoch): not a training epoch.
+        if rows and (ep <= rows[-1]["epoch"] or ep > int(tr.epochs) or not any(k.startswith("val/") for k in met)):
+            final = {k.replace("/", "_"): v for k, v in met.items()}
+            (out / "final_val_ultralytics.json").write_text(json.dumps(final, indent=1), encoding="utf-8")
+            return
         now = time.time()
         try:
             tl = {k: float(v) for k, v in tr.label_loss_items(tr.tloss, prefix="train").items()}
         except Exception:
             tl = {}
-        met = {k: float(v) for k, v in (getattr(tr, "metrics", None) or {}).items()}
         lr = {k: float(v) for k, v in (getattr(tr, "lr", None) or {}).items()}
         vl = [v for k, v in met.items() if k.startswith("val/")]
         fit, best = getattr(tr, "fitness", None), getattr(tr, "best_fitness", None)
-        r = {"epoch": int(tr.epoch) + 1,
+        r = {"epoch": ep,
              "train_loss": sum(tl.values()) if tl else np.nan,
              "val_loss": sum(vl) if vl else np.nan,
              "val_map50": met.get("metrics/mAP50(B)", np.nan),
@@ -130,6 +137,17 @@ def ultra_train(job: dict) -> Path:
 
 
 # ====================================================================== hugging face RT-DETRv2
+def resize_square(arr: np.ndarray, S: int, device):
+    """HxWx3 uint8 array -> (3,S,S) float tensor in [0,255] on `device` (antialiased bilinear, on the GPU when
+    available). The same function prepares training and inference images, so both see identical pixels."""
+    import torch
+    import torch.nn.functional as F
+
+    t = torch.from_numpy(np.ascontiguousarray(arr)).to(device, non_blocking=True).permute(2, 0, 1)[None].float()
+    t = F.interpolate(t, size=(S, S), mode="bilinear", align_corners=False, antialias=True)
+    return t[0].clamp_(0, 255)
+
+
 class HFDetector:
     def __init__(self, spec: dict, weights, device):
         import torch
@@ -146,12 +164,11 @@ class HFDetector:
         return self.model
 
     def to_tensor(self, images):
+        """PIL images -> normalised (B,3,S,S) on the device; the S×S resize runs on the GPU."""
         import torch
 
-        from PIL import Image
-
-        x = np.stack([np.asarray(im.resize((self.S, self.S), Image.BILINEAR)) for im in images])
-        return self.normalise(torch.from_numpy(x).to(self.device).permute(0, 3, 1, 2).float().div_(255))
+        x = torch.stack([resize_square(np.asarray(im), self.S, self.device) for im in images])
+        return self.normalise(x.div_(255))
 
     def normalise(self, x):
         import torch

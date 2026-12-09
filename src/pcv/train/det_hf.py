@@ -23,16 +23,20 @@ from ..eval import det_metrics as DM
 from ..models.detectors import PRED_COLS, event
 
 
-def decode_all(paths, S: int, workers: int = 8) -> np.ndarray:
+def decode_all(paths, S: int, workers: int = 8, device=None) -> np.ndarray:
+    """Decode (threads, libjpeg-turbo with draft downscale) and resize to S×S (GPU) -> (N,S,S,3) uint8."""
     from concurrent.futures import ThreadPoolExecutor
 
-    from PIL import Image
+    import torch
 
-    def one(p):
-        return np.asarray(load_rgb(p, max_side=S * 2).resize((S, S), Image.BILINEAR))
+    from ..models.detectors import resize_square
 
+    device = device or torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    out = np.empty((len(paths), S, S, 3), np.uint8)
     with ThreadPoolExecutor(workers) as ex:
-        return np.stack(list(ex.map(one, paths)))
+        for i, im in enumerate(ex.map(lambda p: load_rgb(p, max_side=S * 2), paths)):
+            out[i] = resize_square(np.asarray(im), S, device).round_().byte().permute(1, 2, 0).cpu().numpy()
+    return out
 
 
 class EMA:
@@ -170,8 +174,8 @@ def hf_train(job: dict) -> Path:
     tr_im, tr_bx = split("train")
     va_im, va_bx = split("val")
     t0 = time.time()
-    Xtr = decode_all(list(tr_im.path), S)
-    Xva = decode_all(list(va_im.path), S)
+    Xtr = decode_all(list(tr_im.path), S, device=dev)
+    Xva = decode_all(list(va_im.path), S, device=dev)
     event("log", model=name, msg=f"decoded {len(Xtr)} train + {len(Xva)} val images at {S}px in {time.time() - t0:.0f}s")
     gt_va = boxes[boxes.split == "val"][["image_id", "cls", "x1", "y1", "x2", "y2"]]
 
