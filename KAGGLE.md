@@ -148,3 +148,90 @@ research/phase1_gate/
   selection.json
 downloads/  phase1_gate_results.zip, phase1_gate_models.zip
 ```
+
+---
+
+# Phase 2 — A3 part detection + OCR
+
+## What Kaggle needs
+
+| What | Where |
+|---|---|
+| Notebook | `phases/phase2_detection/phase2_detection.ipynb` (File → Import Notebook) |
+| Dataset (input) | `classification-detection-dataset-v1` (already uploaded). The code finds the folder containing `metadata.csv` and `train/images` |
+| Accelerator | GPU T4 ×2 |
+| Internet | **On**. Needed for the GitHub clone, `pip install ultralytics transformers easyocr pytesseract rapidfuzz`, `apt-get install tesseract-ocr tesseract-ocr-ben`, and pretrained weights (Ultralytics, Hugging Face `PekingU/rtdetr_v2_*`, EasyOCR, tessdata_best) |
+
+## Run 1: debug (about 30 minutes, interactive)
+
+The config cell ships with the debug line **on**: 15% of each split, 3 epochs per detector, short
+benchmarks, and at most 15 OCR crops per class. **Run All**, then check:
+- The bootstrap cell prints the commit, 2 GPUs, and `ben` in Tesseract's language list.
+- `prepare` prints the cleaning summary and the class table.
+- Every detector prints epoch lines (`[yolo11n] epoch 1/3 | ...`). Two models run at once.
+- There are no `FAILED` lines. A failing model is skipped. Its log is
+  `outputs/phase2_detection_debug/models/<model>/train.log`, plus `train.error.json`.
+- `run_ocr` lists every engine. An engine that can't load is skipped with a warning.
+
+## Run 2: full
+
+1. Comment out the debug line. Optionally set `"detectors.preferred"` / `"ocr.preferred"`.
+2. **Save Version → Save & Run All (Commit)**, adding `"viz.progress": "text"` for readable logs.
+   Expect about 3.5–4.5 h:
+   - training 8 detectors, two at a time: about 3 h;
+   - speed benchmarks: about 20 min;
+   - OCR comparison: about 10 min;
+   - part extraction on all 1,453 images: about 10 min.
+
+   If a run is cut off, set `"resume_from"` (same as phase 1). Finished models are skipped.
+3. Download from the **Output** tab, or use the last cell's links:
+   - `downloads/phase2_detection_results.zip`: research tables/figures/notes, histories, metrics, predictions and logs.
+   - `downloads/phase2_detection_models.zip`: best weights of every detector, plus `final/detector/`.
+   - `downloads/phase2_detection_parts.zip`: `parts.csv`, `cards.csv` and the crops. Phases 3–4 need this:
+     upload it later as a Kaggle dataset.
+4. Unzip `research/phase2_detection/` into this repo, then commit and push.
+
+## How the run uses the hardware
+- Each detector trains in **its own process on one T4**, and two run at once. The notebook tails
+  their logs, prints every epoch line, and redraws one live chart (validation mAP and training loss of every
+  model in training). When a model finishes, it is evaluated while the other GPU keeps training.
+- Speed benchmarks run **after** training, one model at a time, in fresh processes: GPU fp32/fp16
+  at batch size 1 plus batch-16 throughput, then CPU with 1 and 4 threads and all GPUs hidden. Timing is
+  end-to-end (preprocess + model + postprocess) on real test images.
+
+## OCR gold text (optional, recommended for the paper)
+`run_ocr` writes `research/phase2_detection/ocr/gold/ocr_gold_template.csv`: 20 crops per class, with
+each engine's output as a suggestion, plus the crop images.
+1. Open the template in Excel (it is UTF-8 with a BOM, so Bengali shows correctly) and fill `gold_text` with the exact text.
+2. Save it as `research/phase2_detection/ocr/ocr_gold.csv` (CSV UTF-8).
+3. Commit, push, and re-run only `p2.run_ocr(ctx)`. OCR results are cached, so this takes seconds. It then
+   reports CER/WER per engine and class, and the suggestion switches to the engine with the lowest CER.
+
+## What to send back
+- `research/phase2_detection/tables/detector_leaderboard.md`, `per_class_ap_test.md`, `detector_inference.md`
+- `research/phase2_detection/tables/ocr_engines.md`, `ocr_agreement.md`
+- `research/phase2_detection/tables/parts_coverage.csv`
+- any `FAILED` lines, `*.error.json` or warnings
+
+## Where things end up (`/kaggle/working`)
+```
+outputs/phase2_detection/
+  det_images.csv, det_boxes.csv, run.log
+  models/<model>/  best.pt | best_hf/, history.csv, pred_val.csv, pred_test.csv, metrics.json,
+                   train.log, profile_*.log/result.json, ultralytics/ (Ultralytics' own plots)
+  final/detector/  chosen weights + selection.json (thresholds)
+  ocr/             per-engine OCR results on ground-truth test crops
+  parts/           parts.csv, cards.csv, crops/<split>/*.jpg, parts_meta.json
+research/phase2_detection/
+  dataset/   cleaning report, dropped boxes, duplicate images, class statistics, co-occurrence,
+             dataset figures, box-centre heatmaps, ground-truth samples, class examples
+  tables/    detector leaderboard, per-class AP (+ CIs), inference, paired bootstrap, OCR tables, parts coverage
+  figures/   accuracy bars, per-class heatmap, Pareto (GPU/CPU), curves, speed, OCR, parts
+             (figures/panels/ = solo + 2/3/4-panel layouts)
+  models/<model>/  history, per-class AP, PR curves, confidence curves, confusion, AP by size,
+                   random + hardest test galleries, per_image_errors.csv
+  ocr/       ocr_gallery.html (crop + every engine's text), gold/ (template + crops)
+  parts/     parts_gallery.html
+  final/detector/  the chosen detector's figures + comparison/
+  NOTES.md, selection.json, environment.json, config_resolved.yaml
+```

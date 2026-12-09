@@ -64,3 +64,47 @@ class LiveCurves:
         fig.savefig(buf, format="png", dpi=80)
         plt.close(fig)
         self.handle.update(Image(data=buf.getvalue()))
+
+
+class LiveMulti:
+    """One live chart for several models training at once (e.g. one per GPU): chosen history columns
+    for every model, redrawn in place whenever ``update`` is called with new histories."""
+
+    def __init__(self, title: str, cols: list[tuple[str, str]], enabled: bool = True):
+        self.title, self.cols = title, cols
+        self.handle = None
+        self.enabled = enabled
+        if enabled:
+            try:
+                from IPython import get_ipython
+                from IPython.display import display
+
+                if get_ipython() is None:
+                    self.enabled = False
+                else:
+                    self.handle = display({"text/plain": f"[live] {title}: waiting for the first epoch"}, raw=True,
+                                          display_id=True)
+            except ImportError:
+                self.enabled = False
+
+    def update(self, histories: dict[str, pd.DataFrame]) -> None:
+        hs = {k: h for k, h in histories.items() if h is not None and len(h)}
+        if not self.enabled or self.handle is None or not hs:
+            return
+        from IPython.display import Image
+
+        with PLOT_LOCK:
+            fig, ax = plt.subplots(1, len(self.cols), figsize=(4.2 * len(self.cols), 3.0), squeeze=False)
+            for a, (col, label) in zip(ax[0], self.cols):
+                for i, (name, h) in enumerate(hs.items()):
+                    if col in h and h[col].notna().any():
+                        a.plot(h.epoch, h[col], color=series_color(i), lw=1.5, marker="o", markersize=2, label=name)
+                a.set_title(label)
+                a.set_xlabel("epoch")
+                a.legend(fontsize=7)
+            fig.suptitle(self.title, fontweight="bold", fontsize=9)
+            fig.tight_layout()
+            buf = io.BytesIO()
+            fig.savefig(buf, format="png", dpi=80)
+            plt.close(fig)
+        self.handle.update(Image(data=buf.getvalue()))

@@ -107,7 +107,8 @@ def environment_report() -> dict:
         rep["gpus"] = [torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())]
     except ImportError:
         pass
-    for mod in ("timm", "torchvision", "sklearn", "pandas", "matplotlib", "onnx", "onnxruntime", "ultralytics"):
+    for mod in ("timm", "torchvision", "sklearn", "pandas", "matplotlib", "onnx", "onnxruntime", "ultralytics",
+                "transformers", "easyocr", "pytesseract", "cv2"):
         try:
             rep[mod] = __import__(mod).__version__
         except Exception:

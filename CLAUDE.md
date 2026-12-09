@@ -33,6 +33,8 @@ Research project: verify news photocards — (1) is it a photocard, (2) is the c
 - This folder is the git repo (public GitHub: SaifullahMnsur-Again/bangla-photocards-detection-and-verification).
   The Kaggle notebook clones `main` on every run, so code must be pushed before a run (see KAGGLE.md).
 - Phase 1 uses only `photocard-or-not-dataset` (own seeded stratified split; no dependency on v1).
+- Phase 2 uses `classification-detection-dataset-v1` (its own split, all 11 classes kept). Detectors run as
+  subprocesses (`pcv.train.det_worker`, one per GPU); every backend is scored by `pcv.eval.det_metrics`.
 1. Edit modules in `src/pcv/`, commit, push.
 2. User runs the phase notebook on Kaggle (only the image dataset is attached).
 3. User downloads `/kaggle/working/research/<phase>` into `research/<phase>`, commits, shares

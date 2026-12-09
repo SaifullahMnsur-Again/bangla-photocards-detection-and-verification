@@ -12,7 +12,7 @@ image ──► A1 edge gate ──► A2 server gate ──► A3 detect parts 
 | Phase | Component | Folder | Status |
 |---|---|---|---|
 | 1 | A1 edge gate + A2 server gate | [phases/phase1_gate](phases/phase1_gate) | code ready |
-| 2 | A3 part detection + OCR (en/bn) | [phases/phase2_detection](phases/phase2_detection) | planned |
+| 2 | A3 part detection + OCR (en/bn) | [phases/phase2_detection](phases/phase2_detection) | code ready |
 | 3 | A4i photocard authenticity | [phases/phase3_authenticity](phases/phase3_authenticity) | planned |
 | 4 | A4ii news fact-checking (search + SLM ≤3B) | [phases/phase4_factcheck](phases/phase4_factcheck) | planned |
 | 5 | End-to-end pipeline | [phases/phase5_pipeline](phases/phase5_pipeline) | planned |
@@ -22,11 +22,13 @@ image ──► A1 edge gate ──► A2 server gate ──► A3 detect parts 
 ```
 src/pcv/                shared library (all logic)
   paths.py config.py utils.py
-  data/      photocards.py (dataset index, used by all phases), gate.py (phase 1 data)
-  models/    classifiers.py (timm factory, params/FLOPs/latency/ONNX profiling)
-  train/     classifier.py (AMP, 2×T4 DataParallel, early stopping, history)
-  eval/      metrics.py (metrics, thresholds, bootstrap CI, McNemar)
-  viz/       style.py plots.py gradcam.py
+  data/      photocards.py (dataset index, used by all phases), gate.py (phase 1), detection.py (phase 2)
+  models/    classifiers.py (timm factory, profiling), detectors.py (ultralytics + HF RT-DETRv2 backends)
+  train/     classifier.py (AMP, early stopping, history), det_hf.py (RT-DETRv2 loop),
+             det_worker.py + det_runner.py (one detector process per GPU, live progress)
+  eval/      metrics.py (classification), inference.py (CPU/GPU/device impact), det_metrics.py (COCO mAP),
+             ocr.py (EasyOCR / Tesseract, agreement, CER/WER)
+  viz/       style.py panels.py plots.py det_plots.py live.py gradcam.py
   report/    journal.py (writes paper material to research/)
   phases/    phase1_gate.py ...
 phases/<phase>/         thin notebook + config.yaml per phase

@@ -1,0 +1,88 @@
+# PHASE 2 — A3 photocard part detection (11 classes) + OCR (Bengali / English)
+# Override anything from the notebook:  load_config(CFG, {"detectors.epochs": 5, "data.debug_fraction": 0.15})
+
+phase_name: phase2_detection
+seed: 42
+force: false            # true = retrain / re-benchmark / re-OCR even if results exist
+
+data:
+  # classification-detection-dataset-v1: metadata.csv + {train,val,test}/{images,labels} (searched under /kaggle/input)
+  root_hint: classification-detection-dataset-v1
+  min_box_px: 2                    # boxes narrower/lower than this (pixels) are dropped (zero-area labels)
+  dup_iou: 0.95                    # same-class boxes overlapping more than this in one image = duplicate label
+  cross_split_duplicates: drop     # identical image in an earlier split -> removed from the later split | keep
+  debug_fraction: null             # e.g. 0.15 for a quick debug run (per split)
+
+compute:
+  strategy: parallel_models     # one detector per T4 at the same time (each in its own process) | single
+  workers_per_job: 2            # ultralytics dataloader workers per training process (2 jobs share 4 vCPUs)
+  ultralytics_cache: ram        # decode images once into RAM (small dataset)
+  poll_s: 3                     # how often the notebook refreshes live epoch lines / chart
+
+detectors:
+  img_size: 640
+  epochs: 100
+  patience: 25                  # early stopping on validation
+  batch: 16
+  debug_epochs: 3               # cap used when data.debug_fraction is set
+  preferred: null               # e.g. rtdetr_l — highlighted + frozen by finalize("preferred"); null = validation auto pick
+  selection: {metric: val_map, tolerance: 0.01, cost: gpu_fp16_e2e_median_ms}
+  args: {mosaic: 1.0, close_mosaic: 10, degrees: 0.0, fliplr: 0.0}   # ultralytics train() overrides (no mirroring: text)
+  # Hugging Face RT-DETRv2 only:
+  lr: 1.0e-4
+  backbone_lr_mult: 0.1
+  weight_decay: 1.0e-4
+  augment: {crop_p: 0.5, crop_min_area: 0.6, min_visible: 0.6, color_jitter: 0.3}
+  models:                       # heavy first, so both GPUs finish at about the same time
+    - {name: rtdetr_l,     weights: rtdetr-l.pt, epochs: 80, batch: 8, args: {optimizer: AdamW, lr0: 1.0e-4}}
+    - {name: rtdetrv2_r50, backend: hf, weights: PekingU/rtdetr_v2_r50vd, epochs: 60, batch: 8, patience: 15}
+    - {name: yolo11m,      weights: yolo11m.pt}
+    - {name: yolo11s_960,  weights: yolo11s.pt, img_size: 960, batch: 8}
+    - {name: rtdetrv2_r18, backend: hf, weights: PekingU/rtdetr_v2_r18vd, epochs: 60, batch: 16, patience: 15}
+    - {name: yolo11s,      weights: yolo11s.pt}
+    - {name: yolov8s,      weights: yolov8s.pt}
+    - {name: yolo11n,      weights: yolo11n.pt}
+
+eval:
+  bootstrap: 500                # image-level bootstrap resamples (CIs, paired model differences)
+  rare_min_gt: 20               # classes with fewer TEST instances are excluded from mAP_common
+
+inference:                      # end-to-end (preprocess + model + postprocess) on real test images, one model at a time
+  n_images: 20
+  gpu_runs: 50                  # bs 1, fp32 and fp16 (+ batch-16 throughput)
+  cpu_threads: [1, 4]           # each in a fresh process with all GPUs hidden
+  cpu_runs: 15
+
+ocr:
+  engines: [easyocr, tesseract, tesseract_best]
+  engine_args:
+    easyocr: {langs: [bn, en]}
+    tesseract: {lang: ben+eng}
+    tesseract_best: {lang: ben+eng}
+  classes: [source, title, text, date, url, ad, speaker]   # parts that carry text
+  compare_split: test           # engines are compared on GROUND-TRUTH crops of this split
+  pad: 0.04                     # crop padding, fraction of the box size
+  max_crops_per_class: null     # cap for quick runs
+  cpu_workers: 4                # parallel Tesseract processes
+  gold_csv: research/phase2_detection/ocr/ocr_gold.csv     # hand-checked text (optional) -> CER / WER
+  gold_per_class: 20            # crops per class in the gold template
+  gallery_per_class: 6
+  preferred: null               # e.g. easyocr; null = auto (gold CER if available, else inter-engine agreement)
+
+extract:                        # final detector + OCR on every image -> parts for phases 3-4
+  pad: 0.04
+  nms_iou: 0.6                  # class-wise NMS (RT-DETR outputs are not NMS-ed)
+  max_per_image: {photocard: 1}
+  no_crop_classes: [photocard]  # the whole card: keep the box, skip the crop file
+  crop_max_side: 1024
+  gallery_cards: 12
+
+viz:
+  progress: auto                # auto (widget) | text (plain, also in commit logs) | off
+  live_plot: true               # live validation-mAP chart of the models in training
+  show_dataset: true
+  show_per_model: false         # show each model's history inline when it finishes (all figures are saved anyway)
+  samples: 6                    # ground-truth sample images
+  gallery: 4                    # random + hardest test images per model
+  panel_groups: [1, 2, 3, 4]    # every statistics figure also saved solo and in groups of 2/3/4
+  pdf: true
