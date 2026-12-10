@@ -324,3 +324,54 @@ research/phase3_authenticity/
   models/<model>/  history, confusion, ROC/PR, calibration, errors, Grad-CAM, feature importance
   final/model/, NOTES.md, selection.json, environment.json, config_resolved.yaml
 ```
+
+# Phase 4 — A4ii: is the news in the card true?
+
+## What Kaggle needs
+
+| What | Where |
+|---|---|
+| Notebook | `phases/phase4_factcheck/phase4_factcheck.ipynb` (File → Import Notebook) |
+| Phase-2 output (**required** input) | **Add Input → Notebook Output →** the finished phase-2 notebook: its `parts/cards.csv` is the OCR text of every card |
+| Dataset (input) | `classification-detection-dataset-v1` (only for card thumbnails in the gallery) |
+| Accelerator | GPU T4 ×2 |
+| Internet | **On** (GitHub clone, web search, page fetching, Hugging Face models) |
+| Secret (optional) | `HF_TOKEN` (Add-ons → Secrets) for gated models (Llama-3.2-3B; accept the licence on Hugging Face first). Never printed |
+
+## Run 1: quick test (about 30–45 minutes, interactive)
+1. Import the notebook, attach the phase-2 output and the dataset, GPU T4 ×2, Internet on.
+2. `QUICK_TEST = True` (15 % of the test cards). Every model is still downloaded and loaded once, so loading problems
+   show up here.
+3. Results go to `outputs/phase4_factcheck_debug/` and `research/phase4_factcheck_debug/`.
+4. Send back `outputs/phase4_factcheck_debug/run.log` and any `models/*/error.json`.
+
+## Run 2: test split (about 2–3 hours)
+`QUICK_TEST = False`, **Save & Run All (Commit)**. Search is the slow, rate-limited part (about 20 searches per card,
+throttled per backend); verdicts take a few minutes per model. Download `phase4_factcheck_results.zip` and
+`phase4_factcheck_cache.zip`.
+
+## Run 3: all cards with the chosen configuration
+Set `OVERRIDES = {"data.splits": ["train", "val", "test"], "run_models": ["<chosen>"], "preferred": "<chosen>",
+"resume_from": "<path of the previous output>/outputs/phase4_factcheck"}` (attach the previous version's output as an
+input); cached searches, pages and verdicts are reused.
+
+## What to send back
+- `research/phase4_factcheck/tables/fc_leaderboard.md`, `fc_sensitivity.md`, `fc_retrieval_summary.md`,
+  `fc_search_backends.md`, `fc_rewrite_summary.md`, `fc_qr_check_by_outlet.md`, `fc_kappa.md`
+- `research/phase4_factcheck/final/gallery.html` (open in a browser: claims, evidence and verdicts)
+- warnings / errors from `outputs/phase4_factcheck/run.log`, any `models/*/error.json`
+
+## Where things end up (`/kaggle/working`)
+```
+outputs/phase4_factcheck/
+  claims.csv, search_hits.csv, passages.csv, evidence.csv, run.log
+  cache/search, cache/pages     every search result and fetched page (zipped separately)
+  rewrite/<model>.csv           SLM rewrites (claim, queries, English)
+  models/<model>/               verdicts.csv (one row per card × flow × evidence set), metrics.json | error.json
+  final/                        verdicts.csv, explanations.json, selection.json
+research/phase4_factcheck/
+  dataset/   claims per outlet (usable claim, parsed date, QR, language)
+  tables/    leaderboard, sensitivity, kappa, retrieval, search backends, rewrite, QR check, verdicts by card label
+  figures/   claims, retrieval, verdict shares, stability, kappa, verdicts by card label
+  final/     final verdicts, gallery.html;  NOTES.md, selection.json, environment.json, config_resolved.yaml
+```

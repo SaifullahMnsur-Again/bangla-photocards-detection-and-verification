@@ -1,0 +1,107 @@
+# PHASE 4 — A4ii: is the NEWS in the photocard true? (web evidence + small language models <= ~3B)
+# Override anything from the notebook:  OVERRIDES = {"data.splits": ["train", "val", "test"]}
+# No news-truth labels exist before the final stage: this phase gives verdicts + label-free measures, not accuracy.
+
+phase_name: phase4_factcheck
+seed: 42
+force: false            # true = recompute every verdict row (search / page caches are always reused)
+
+data:
+  phase2_cards: phase2_detection/parts      # cards.csv from the phase-2 notebook output (attach it as an input)
+  root_hint: classification-detection-dataset-v1   # card images, only for the HTML gallery
+  splits: [test]                            # first run: test split; then [train, val, test] with the chosen flow
+  debug_fraction: null
+
+claim:
+  min_words: 3            # headline shorter than this (after OCR clean-up) -> no usable claim
+  context_words: 40       # words of the card's body text given to the rewriter as context
+
+query_flows: [ocr, slm]   # ocr = cleaned OCR headline; slm = SLM-rewritten claim + generated queries
+
+rewrite:                  # the slm flow: OCR clean-up, 2 search queries, English translation (one model, cached)
+  enabled: true
+  model: qwen2_5_3b
+  max_new_tokens: 220
+
+search:
+  query_words: 12         # a query is cut to this many words
+  max_queries: 2          # per card and flow
+  max_results: 8
+  retries: 3
+  max_consecutive_failures: 25   # a backend that keeps failing is switched off for the rest of the run
+  workers: 6
+  backends:               # interval = seconds between two calls of that backend
+    ddg_text:   {enabled: true, region: wt-wt, interval: 1.5}
+    ddg_news:   {enabled: true, region: wt-wt, interval: 1.5}
+    gnews:      {enabled: true, hl: bn, gl: BD, ceid: "BD:bn", interval: 1.0, days_before: 7, days_after: 60}
+    news_sites: {enabled: true, hl: bn, gl: BD, ceid: "BD:bn", interval: 1.0,
+                 sites: [prothomalo.com, jugantor.com, kalerkantho.com, dailyamardesh.com, kalbela.com, samakal.com,
+                         bdnews24.com, jamuna.tv, rtvonline.com, somoynews.tv, channel24bd.tv, ekattor.tv,
+                         thedailystar.net, tbsnews.net, dhakatribune.com, bssnews.net]}
+    factcheck:  {enabled: true, interval: 1.5, sites: [rumorscanner.com, fact-watch.org, dismislab.com]}
+    gdelt:      {enabled: false, interval: 5.0}   # English query from the rewrite; GDELT lists recent months only
+
+fetch:
+  max_pages: 6            # top web results fetched per card and flow (+ the card's QR link)
+  workers: 16
+  timeout: 15
+
+domains:                  # for tagging evidence and the no_factcheck evidence set
+  factcheck: [rumorscanner.com, fact-watch.org, dismislab.com, boombd.com, factcheck.afp.com, factcrescendo.com,
+              newschecker.in, altnews.in]
+  bd_news: [prothomalo.com, jugantor.com, kalerkantho.com, dailyamardesh.com, kalbela.com, samakal.com, ittefaq.com.bd,
+            bd-pratidin.com, jaijaidinbd.com, bdnews24.com, banglanews24.com, dhakapost.com, jagonews24.com,
+            risingbd.com, ajkerpatrika.com, deshrupantor.com, manabzamin.com, dailynayadiganta.com, dailyinqilab.com,
+            bonikbarta.com, somoynews.tv, jamuna.tv, rtvonline.com, channel24bd.tv, ekattor.tv, dbcnews.tv,
+            banglavision.tv, ntvbd.com, independent24.tv, thedailystar.net, tbsnews.net, dhakatribune.com,
+            newagebd.net, bssnews.net, daily-sun.com, observerbd.com]
+
+evidence:
+  embedder: intfloat/multilingual-e5-base   # ranks passages against the claim (Bengali + English)
+  embed_max_len: 256
+  embed_batch: 64
+  passage_words: 80
+  max_passages_per_page: 12
+  top_k: 5                # passages per card given to the verdict model
+  per_url: 2              # at most this many passages from one page
+
+evidence_sets:            # every model judges every set
+  all: {}
+  no_factcheck: {exclude: [factcheck]}     # fact-checking sites removed: does the model rely on existing debunks?
+
+verdict:
+  orders: 3               # rotated option orders, probabilities averaged (cancels letter-position bias)
+  evidence_tokens: 1500   # token budget for the evidence in one prompt
+  delete_weights: true    # remove a model's downloaded weights after its verdicts (Kaggle disk); the rewriter's are kept
+
+model_defaults: {dtype: float16, max_len: 4096, kind: chat}
+
+models:                   # <= ~3B; `reference: true` = shown for comparison, never selected
+  - {name: qwen2_5_1_5b, hf_id: Qwen/Qwen2.5-1.5B-Instruct, params_B: 1.5}
+  - {name: qwen2_5_3b,   hf_id: Qwen/Qwen2.5-3B-Instruct,   params_B: 3.1}
+  - {name: qwen3_1_7b,   hf_id: Qwen/Qwen3-1.7B,            params_B: 1.7}
+  - {name: qwen3_5_2b,   hf_id: Qwen/Qwen3.5-2B,            params_B: 2.0}   # needs a recent transformers
+  - {name: gemma4_e2b,   hf_id: google/gemma-4-E2B-it,      params_B: 2.0}   # ~2B effective; recent transformers
+  - {name: llama3_2_3b,  hf_id: meta-llama/Llama-3.2-3B-Instruct, params_B: 3.2}  # gated: Kaggle secret HF_TOKEN
+  - {name: titulm_3b,    hf_id: hishab/titulm-llama-3.2-3b-v2.0, params_B: 3.2, kind: base}  # Bangla-specific
+  - {name: qwen3_4b,     hf_id: Qwen/Qwen3-4B,              params_B: 4.0, reference: true}
+run_models: null          # e.g. [qwen2_5_3b, titulm_3b] to run a subset
+
+preferred: null           # set after looking at the board (no labels): a model name, else the label-free rule
+
+compare:
+  main_flow: slm
+  main_evset: all
+
+finalize:
+  explain_n: 40           # cards with a generated two-sentence explanation (chosen model; for reading only)
+  gallery_n: 60
+
+eval:
+  bootstrap: 1000
+
+viz:
+  show_dataset: true
+  panel_groups: [1, 2, 3, 4]
+  pdf: true
+  show_panels: false

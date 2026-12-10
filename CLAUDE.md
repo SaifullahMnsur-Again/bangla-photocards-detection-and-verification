@@ -39,6 +39,9 @@ Research project: verify news photocards — (1) is it a photocard, (2) is the c
   subprocesses (`pcv.train.det_worker`, one per GPU); every backend is scored by `pcv.eval.det_metrics`.
 - Phase 3 judges how a card LOOKS (design, finishing, editing traces), not which outlet it is: label `is_fake`
   from v1 metadata.csv, its own split; branding-masked views; leave-one-outlet-out next to the given split.
+- Phase 4 checks the NEWS (claim from phase-2 `cards.csv`) against web evidence with SLMs (≤ 3B, one 4B reference).
+  No news-truth labels yet: verdicts + label-free measures only (decision rate, stability, sensitivity, agreement),
+  never accuracy; `is_fake` is a card label, used only descriptively. Searches / pages / verdicts are cached.
 1. Edit modules in `src/pcv/`, commit, push.
 2. User runs the phase notebook on Kaggle (only the image dataset is attached).
 3. User unzips the downloads into the repo root (`research/<phase>` committed; `outputs/<phase>` ignored, incl.
