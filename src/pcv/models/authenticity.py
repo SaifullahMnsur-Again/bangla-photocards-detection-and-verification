@@ -53,31 +53,46 @@ class TimmMLP(nn.Module):
 
 
 class TimmMSMLP(nn.Module):
-    """Multi-scale CNN + MLP. Early stages carry finishing cues (sharpness, compression, resampling of pasted
-    elements, font edges); the last stage carries layout. Average pooling keeps the global level of a cue, max
-    pooling keeps its strongest local occurrence (one badly pasted logo is ~1 % of the card and vanishes in an
-    average). Each stage: [avg, max] -> LayerNorm -> Linear(proj); all stages concatenated -> MLP."""
+    """Multi-scale CNN + MLP = the TimmMLP baseline PLUS intermediate stages.
+    The final pooled features (exactly what TimmMLP uses) are kept; outputs of `stages` (timm feature_info indices,
+    fine texture -> mid-level) are tapped with forward hooks, each pooled by average (global level of a cue) and max
+    (its strongest local occurrence: one badly pasted logo is ~1 % of the card and vanishes in an average),
+    -> LayerNorm -> Linear(proj) -> GELU, concatenated with the final features -> MLP. The difference to TimmMLP is
+    therefore only what the low-level stages add. forward_features / forward_head kept for Grad-CAM."""
 
     def __init__(self, timm_name: str, pretrained: bool = True, stages=(1, 2, 3, 4), proj: int = 128,
                  hidden: int = 256, drop: float = 0.3, drop_rate: float = 0.2, **kw):
         super().__init__()
-        import timm
-
-        self.backbone = timm.create_model(timm_name, pretrained=pretrained, features_only=True,
-                                          out_indices=tuple(stages), **kw)
-        chans = self.backbone.feature_info.channels()
-        self.pretrained_cfg = getattr(self.backbone, "pretrained_cfg", None) or {}
+        self.backbone = _backbone(timm_name, pretrained, drop_rate=drop_rate, **kw)
+        info = list(self.backbone.feature_info)
+        sel = [info[i] for i in stages]
+        self._taps: list = []
+        for d in sel:
+            self.backbone.get_submodule(d["module"]).register_forward_hook(self._tap)
+        chans = [int(d["num_chs"]) for d in sel]
+        self.pretrained_cfg = getattr(self.backbone, "pretrained_cfg", {})
+        self.num_features = self.backbone.num_features
+        self.num_prefix_tokens = getattr(self.backbone, "num_prefix_tokens", 1)
         self.projs = nn.ModuleList(nn.Sequential(nn.LayerNorm(2 * c), nn.Linear(2 * c, proj), nn.GELU()) for c in chans)
-        self.num_features = proj * len(chans)
-        self.head = mlp(self.num_features, hidden, drop)
+        self.head = mlp(self.num_features + proj * len(chans), hidden, drop)
+
+    def _tap(self, module, inp, out):
+        self._taps.append(out)
 
     def get_classifier(self):
         return nn.ModuleList([self.projs, self.head])
 
+    def forward_features(self, x):
+        self._taps = []
+        return self.backbone.forward_features(x)
+
+    def forward_head(self, feats):
+        z = [p(torch.cat([f.float().mean((2, 3)), f.float().amax((2, 3))], 1)) for f, p in zip(self._taps, self.projs)]
+        self._taps = []
+        return self.head(torch.cat([self.backbone.forward_head(feats, pre_logits=True).float()] + z, 1))
+
     def forward(self, x):
-        z = [p(torch.cat([f.float().mean((2, 3)), f.float().amax((2, 3))], 1))
-             for f, p in zip(self.backbone(x), self.projs)]
-        return self.head(torch.cat(z, 1))
+        return self.forward_head(self.forward_features(x))
 
 
 class SRM(nn.Module):

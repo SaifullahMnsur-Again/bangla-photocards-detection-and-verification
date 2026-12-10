@@ -62,7 +62,7 @@ models:                 # heavy first so both GPUs finish together
   - {name: effb0_mlp,          type: cnn, timm: efficientnet_b0.ra_in1k, view: full, batch_size: 48}
   # same model, outlet name / logo / URL / QR greyed out -> judges the design, not the brand
   - {name: effb0_mlp_masked,   type: cnn, timm: efficientnet_b0.ra_in1k, view: masked, batch_size: 48}
-  # multi-scale CNN + MLP: same backbone + MLP, but the MLP sees 4 stages (fine texture -> layout), avg + max pooled
+  # multi-scale CNN + MLP: effb0_mlp_masked PLUS 4 intermediate stages (fine texture -> mid-level), avg + max pooled
   - {name: effb0_ms_mlp_masked, type: cnn, head: multiscale, timm: efficientnet_b0.ra_in1k, view: masked, batch_size: 48}
   # stronger CNNs on the masked card (higher resolution for finishing detail)
   - {name: effv2s_masked_hr,   type: cnn, timm: tf_efficientnetv2_s.in21k_ft_in1k, view: masked_hr, batch_size: 16, lr: 1.0e-4}
