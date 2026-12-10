@@ -20,3 +20,7 @@ The masked vs unmasked pair and the Grad-CAM share on the branding show how much
 
 **Generalisation:** in this dataset every outlet is entirely real or entirely fake, so leave-one-outlet-out is reported
 next to the dataset split: it tests whether the learned cues carry over to an outlet never seen in training.
+
+**Status: done** (full run 2026-12-10). Final model `effb0_mlp_masked`: test accuracy 97.7 %, balanced accuracy 97.2 %,
+ROC-AUC 0.998 (TN 129, FP 0, FN 5, TP 85). Leave-one-outlet-out is below chance for every model (pooled AUC ≤ 0.40),
+so the scores hold for the five dataset outlets only. Details and follow-up: [research NOTES](../../research/phase3_authenticity/NOTES.md).

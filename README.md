@@ -11,10 +11,10 @@ image ──► A1 edge gate ──► A2 server gate ──► A3 detect parts 
 
 | Phase | Component | Folder | Status |
 |---|---|---|---|
-| 1 | A1 edge gate + A2 server gate | [phases/phase1_gate](phases/phase1_gate) | code ready |
-| 2 | A3 part detection + OCR (en/bn) | [phases/phase2_detection](phases/phase2_detection) | code ready |
-| 3 | A4i photocard authenticity | [phases/phase3_authenticity](phases/phase3_authenticity) | planned |
-| 4 | A4ii news fact-checking (search + SLM ≤3B) | [phases/phase4_factcheck](phases/phase4_factcheck) | planned |
+| 1 | A1 edge gate + A2 server gate | [phases/phase1_gate](phases/phase1_gate) | done |
+| 2 | A3 part detection + OCR (en/bn) | [phases/phase2_detection](phases/phase2_detection) | done |
+| 3 | A4i photocard authenticity | [phases/phase3_authenticity](phases/phase3_authenticity) | done (results on the given split; fails on unseen outlets, see [NOTES](research/phase3_authenticity/NOTES.md)) |
+| 4 | A4ii news fact-checking (search + SLM ≤3B) | [phases/phase4_factcheck](phases/phase4_factcheck) | code ready |
 | 5 | End-to-end pipeline | [phases/phase5_pipeline](phases/phase5_pipeline) | planned |
 
 ## Layout

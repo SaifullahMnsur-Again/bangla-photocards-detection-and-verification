@@ -1,0 +1,216 @@
+phase_name: phase3_authenticity
+seed: 42
+device: auto
+force: false
+data:
+  root_hint: classification-detection-dataset-v1
+  min_box_px: 2
+  dup_iou: 0.95
+  cross_split_duplicates: drop
+  debug_fraction: null
+  branding:
+  - source
+  - source_logo
+  - url
+  - qr_code
+  phase2_parts: phase2_detection/parts
+views:
+  full:
+    kind: full
+    size: 384
+  masked:
+    kind: full
+    size: 384
+    mask: branding
+  masked_hr:
+    kind: full
+    size: 512
+    mask: branding
+  patches:
+    kind: patches
+    size: 224
+    n: 9
+    mask: branding
+  crops:
+    kind: crops
+    size: 192
+    classes:
+    - title
+    - image
+    - date
+    - ad
+    pad: 0.04
+compute:
+  channels_last: true
+  eval_batch_mult: 2
+augment:
+  rrc_scale:
+  - 0.75
+  - 1.0
+  rrc_ratio:
+  - 0.8
+  - 1.25
+  hflip: 0.0
+  color_jitter: 0.1
+  grayscale: 0.0
+  blur: 0.0
+  erasing: 0.1
+train:
+  epochs: 25
+  lr: 0.0003
+  weight_decay: 0.05
+  warmup_epochs: 1
+  freeze_backbone_epochs: 1
+  label_smoothing: 0.05
+  class_weighted_loss: true
+  monitor: roc_auc
+  patience: 7
+  amp: true
+  grad_clip: 1.0
+frozen:
+  epochs: 400
+  patience: 40
+  lr: 0.001
+  weight_decay: 0.05
+model_defaults:
+  batch_size: 32
+  head_hidden: 256
+  head_dropout: 0.3
+  drop_rate: 0.2
+models:
+- name: effb0_mlp
+  type: cnn
+  timm: efficientnet_b0.ra_in1k
+  view: full
+  batch_size: 48
+- name: effb0_mlp_masked
+  type: cnn
+  timm: efficientnet_b0.ra_in1k
+  view: masked
+  batch_size: 48
+- name: effb0_ms_mlp_masked
+  type: cnn
+  head: multiscale
+  timm: efficientnet_b0.ra_in1k
+  view: masked
+  batch_size: 48
+- name: effv2s_masked_hr
+  type: cnn
+  timm: tf_efficientnetv2_s.in21k_ft_in1k
+  view: masked_hr
+  batch_size: 16
+  lr: 0.0001
+- name: convnext_t_masked
+  type: cnn
+  timm: convnext_tiny.in12k_ft_in1k
+  view: masked
+  lr: 0.0001
+- name: srm_patches_effb0
+  type: patches
+  timm: efficientnet_b0.ra_in1k
+  view: patches
+  srm: true
+  k_train: 2
+- name: fusion_effb0
+  type: fusion
+  timm: efficientnet_b0.ra_in1k
+  view: masked
+  crops_view: crops
+  batch_size: 24
+  head_hidden: 512
+- name: dinov2_b_mlp
+  type: frozen
+  timm: vit_base_patch14_dinov2.lvd142m
+  view: masked_hr
+  img_size: 448
+  timm_kwargs:
+    img_size: 448
+- name: siglip_b_mlp
+  type: frozen
+  timm: vit_base_patch16_siglip_384.webli
+  view: masked
+  img_size: 384
+- name: design_gbm
+  type: features
+  max_iter: 500
+  learning_rate: 0.05
+  max_leaf_nodes: 15
+- name: design_gbm_noenc
+  type: features
+  feature_groups:
+  - pixel
+  - part_quality
+  - layout
+  - detector
+  - ocr
+  max_iter: 500
+  learning_rate: 0.05
+  max_leaf_nodes: 15
+- name: quality_gbm
+  type: features
+  feature_groups:
+  - pixel
+  - part_quality
+  max_iter: 500
+  learning_rate: 0.05
+  max_leaf_nodes: 15
+- name: element_gbm
+  type: features
+  feature_groups:
+  - part_quality
+  - detector
+  - ocr
+  max_iter: 500
+  learning_rate: 0.05
+  max_leaf_nodes: 15
+preferred: effb0_mlp_masked
+selection:
+  metric: val_roc_auc
+  tolerance: 0.005
+  cost: gpu_fp16_bs1_ms
+loso:
+  enabled: true
+  models:
+  - effb0_mlp
+  - effb0_mlp_masked
+  - effb0_ms_mlp_masked
+  - srm_patches_effb0
+  - dinov2_b_mlp
+  - design_gbm
+  - design_gbm_noenc
+  - quality_gbm
+  - element_gbm
+  sources: null
+  epochs: 15
+compare:
+  pairs:
+  - - effb0_mlp
+    - effb0_mlp_masked
+  - - effb0_mlp_masked
+    - effb0_ms_mlp_masked
+  - - design_gbm
+    - design_gbm_noenc
+eval:
+  operating_point: max_f1
+  bootstrap: 1000
+viz:
+  progress: auto
+  live_plot: true
+  show_dataset: true
+  show_per_model:
+  - history
+  panel_groups:
+  - 1
+  - 2
+  - 3
+  - 4
+  pdf: true
+  show_panels: true
+  samples_per_class: 6
+  cam_stat_images: 200
+  view_examples:
+  - full
+  - masked
+  - patches
+  - crops
+_source: /kaggle/working/code/phases/phase3_authenticity/config.yaml

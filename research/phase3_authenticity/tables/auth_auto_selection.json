@@ -1,0 +1,11 @@
+{
+  "suggested": "srm_patches_effb0",
+  "reason": "val_roc_auc within 0.005 of best (0.9996): srm_patches_effb0, siglip_b_mlp, fusion_effb0, effv2s_masked_hr, element_gbm, design_gbm, design_gbm_noenc, quality_gbm; lowest gpu_fp16_bs1_ms -> srm_patches_effb0",
+  "rule": {
+    "metric": "val_roc_auc",
+    "tolerance": 0.005,
+    "cost": "gpu_fp16_bs1_ms"
+  },
+  "preferred": "effb0_mlp_masked",
+  "highlighted": "effb0_mlp_masked"
+}
