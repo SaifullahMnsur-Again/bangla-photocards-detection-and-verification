@@ -71,15 +71,20 @@ models:                 # heavy first so both GPUs finish together
   # frozen self-supervised / vision-language features + MLP head (cheap, often the most robust)
   - {name: dinov2_b_mlp,       type: frozen, timm: vit_base_patch14_dinov2.lvd142m, view: masked_hr, img_size: 448, timm_kwargs: {img_size: 448}}
   - {name: siglip_b_mlp,       type: frozen, timm: vit_base_patch16_siglip_384.webli, view: masked, img_size: 384}
-  # interpretable: JPEG encoding, sharpness, noise, blockiness, colour, flat areas, part layout -> gradient boosting
+  # interpretable design features -> gradient boosting, by feature group (data/authenticity.py):
+  #   encoding = file / JPEG / size (export settings: likely an outlet fingerprint)
+  #   pixel    = finishing quality: sharpness, noise, blockiness, colour, flat areas (template-agnostic)
+  #   layout   = where the parts sit (template-specific)
   - {name: design_gbm,         type: features, max_iter: 500, learning_rate: 0.05, max_leaf_nodes: 15}
+  - {name: design_gbm_noenc,   type: features, feature_groups: [pixel, layout], max_iter: 500, learning_rate: 0.05, max_leaf_nodes: 15}
+  - {name: quality_gbm,        type: features, feature_groups: [pixel], max_iter: 500, learning_rate: 0.05, max_leaf_nodes: 15}
 
 preferred: effb0_mlp_masked       # highlighted + frozen by finalize("preferred"); null = validation auto pick
 selection: {metric: val_roc_auc, tolerance: 0.005, cost: gpu_fp16_bs1_ms}
 
 loso:                   # leave-one-outlet-out: is the learned cue transferable to an outlet never seen in training?
   enabled: true
-  models: [effb0_mlp, effb0_mlp_masked, srm_patches_effb0, dinov2_b_mlp, design_gbm]
+  models: [effb0_mlp, effb0_mlp_masked, srm_patches_effb0, dinov2_b_mlp, design_gbm, design_gbm_noenc, quality_gbm]
   sources: null         # null = every outlet in the data
   epochs: 15            # torch models per fold (cheaper than the main run)
 

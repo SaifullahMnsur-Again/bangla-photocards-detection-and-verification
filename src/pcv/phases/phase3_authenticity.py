@@ -66,7 +66,7 @@ class Phase3:
         return self.images.label.to_numpy()
 
     def view_spec(self, name: str) -> dict:
-        v = dict(self.cfg.views[name])
+        v = {**dict(self.cfg.views[name]), "name": name}
         if v.get("mask") == "branding":
             v["mask"] = list(self.cfg.get_path("data.branding", AD.BRANDING))
         return v
@@ -168,7 +168,7 @@ def prepare(cfg: Cfg) -> Phase3:
         ok = np.isfinite(v)
         yy = images.label.to_numpy()[trm][ok]
         if ok.sum() > 20 and len(np.unique(yy)) == 2 and np.nanstd(v) > 0:
-            rows.append({"feature": c, "auc": float(roc_auc_score(yy, v[ok])), "n": int(ok.sum()),
+            rows.append({"feature": c, "group": AD.feature_group(c), "auc": float(roc_auc_score(yy, v[ok])), "n": int(ok.sum()),
                          "mean_real": float(np.nanmean(v[ok][yy == 0])), "mean_fake": float(np.nanmean(v[ok][yy == 1]))})
     fa = pd.DataFrame(rows)
     if len(fa):
@@ -404,9 +404,10 @@ def _train_frozen(ctx: Phase3, spec: dict, device, idx: dict, mdir: Path, protoc
     return h, pv, pt, head
 
 
-def _feature_matrix(ctx: Phase3) -> tuple[np.ndarray, list[str]]:
+def _feature_matrix(ctx: Phase3, groups=None) -> tuple[np.ndarray, list[str]]:
+    """Design features, optionally restricted to groups (encoding | pixel | layout, see data.authenticity)."""
     f = ctx.design()
-    cols = [c for c in f.columns if not c.startswith("_")]
+    cols = [c for c in f.columns if not c.startswith("_") and (not groups or AD.feature_group(c) in set(groups))]
     return f[cols].to_numpy(float), cols
 
 
@@ -415,7 +416,7 @@ def _train_gbm(ctx: Phase3, spec: dict, device, idx: dict, mdir: Path, protocol:
     import joblib
     from sklearn.ensemble import HistGradientBoostingClassifier
 
-    X, cols = _feature_matrix(ctx)
+    X, cols = _feature_matrix(ctx, spec.get("feature_groups"))
     y = ctx.y
     seed = int(ctx.cfg.get("seed", 42))
     kw = dict(learning_rate=float(spec.get("learning_rate", 0.05)), max_leaf_nodes=int(spec.get("max_leaf_nodes", 15)),
@@ -800,8 +801,11 @@ def profile(ctx: Phase3, spec: dict) -> dict | None:
     rf = ctx.journal.root / "models" / spec["name"] / "metrics.json"
     if rf.exists():
         save_json(full, rf)
-    ctx.logger.info(f"  [{spec['name']}] {prof.get('params_M', 0):.2f} M params | GPU fp16 bs1 "
-                    f"{prof.get('gpu_fp16_bs1_ms', float('nan')):.2f} ms | {prof.get('gpu_imgs_per_s', float('nan')):.0f} img/s")
+    if t == "features":
+        ctx.logger.info(f"  [{spec['name']}] CPU feature extraction {prof['cpu_feature_ms']:.0f} ms / image (median)")
+    else:
+        ctx.logger.info(f"  [{spec['name']}] {prof.get('params_M', 0):.2f} M params | GPU fp16 bs1 "
+                        f"{prof.get('gpu_fp16_bs1_ms', float('nan')):.2f} ms | {prof.get('gpu_imgs_per_s', float('nan')):.0f} img/s")
     gc.collect()
     return full
 

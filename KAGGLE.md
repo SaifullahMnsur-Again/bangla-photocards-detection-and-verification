@@ -294,10 +294,11 @@ No phase 1 or phase 2 outputs are needed: the branding boxes and part crops come
 and unzip them into the repo root (see the table at the top).
 
 ## What runs
-- **9 models** on the dataset split, two at a time (one per T4): EfficientNet-B0 + MLP on the whole card and on the
+- **11 models** on the dataset split, two at a time (one per T4): EfficientNet-B0 + MLP on the whole card and on the
   branding-masked card, EfficientNetV2-S (512 px) and ConvNeXt-T on the masked card, native-resolution SRM patches,
-  card + part-crop fusion, DINOv2-B and SigLIP-B embeddings + MLP, design features + gradient boosting.
-- **Leave-one-outlet-out:** 5 models × 5 outlets, 15 epochs per fold.
+  card + part-crop fusion, DINOv2-B and SigLIP-B embeddings + MLP, design features + gradient boosting
+  (all features, without encoding/size, and finishing quality only).
+- **Leave-one-outlet-out:** 7 models × 5 outlets, 15 epochs per fold (the 3 feature models take seconds).
 - Speed (GPU fp16, batch 1 and 32) for every model, one at a time after training.
 
 ## What to send back

@@ -31,6 +31,16 @@ from .detection import load_rgb
 from .photocards import CLASS_NAMES
 
 BRANDING = ["source", "source_logo", "url", "qr_code"]
+# design-feature groups: ENCODING = file / JPEG / size (how the file was exported: largely an outlet or platform
+# fingerprint), PIXEL = visual finishing quality (template-agnostic), LAYOUT = where the parts sit (template-specific)
+ENCODING = {"width", "height", "aspect", "megapixels", "file_kb", "bytes_per_pixel", "is_jpeg", "q_luma_mean",
+            "q_chroma_mean", "q_luma_dc", "subsampling", "progressive"}
+PIXEL = {"sharpness_lap_var", "noise_mad", "edge_density", "blockiness", "brightness_mean", "brightness_std",
+         "colourfulness", "saturation_mean", "flat_block_share", "palette_colours_used", "dark_share", "bright_share"}
+
+
+def feature_group(col: str) -> str:
+    return "encoding" if col in ENCODING else "pixel" if col in PIXEL else "layout"
 FILL = (124, 116, 104)  # ImageNet mean colour: normalises to ~0, carries no information
 VIEW_VERSION = 1
 
@@ -110,19 +120,19 @@ def build_view(images: pd.DataFrame, boxes: pd.DataFrame, v: dict, cache_dir: Pa
     f = Path(cache_dir) / f"auth_{v['kind']}_{v['size']}_{len(jobs)}_{key}.npy"
     if f.exists():
         arr = np.load(f)
-        log(f"[cache] view loaded {arr.shape} from {f.name}")
+        log(f"[cache] view {v.get('name', v['kind'])} loaded {arr.shape} from {f.name}")
         return arr
     workers = workers or os.cpu_count() or 4
     first = _render(jobs[0])
     arr = np.empty((len(jobs), *first.shape), dtype=np.uint8)
     arr[0] = first
     with ProcessPoolExecutor(max_workers=workers) as ex:
-        for i, a in enumerate(progress(ex.map(_render, jobs[1:], chunksize=8), f"view {v['kind']} {v['size']}px",
+        for i, a in enumerate(progress(ex.map(_render, jobs[1:], chunksize=8), f"view {v.get('name', v['kind'])} {v['size']}px",
                                        len(jobs) - 1, "auto", leave=True), 1):
             arr[i] = a
     f.parent.mkdir(parents=True, exist_ok=True)
     np.save(f, arr)
-    log(f"[cache] view {v['kind']} built {arr.shape} ({arr.nbytes / 2**30:.2f} GB) -> {f.name}")
+    log(f"[cache] view {v.get('name', v['kind'])} built {arr.shape} ({arr.nbytes / 2**30:.2f} GB) -> {f.name}")
     return arr
 
 
