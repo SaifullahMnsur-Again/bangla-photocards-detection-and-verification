@@ -39,8 +39,33 @@ PIXEL = {"sharpness_lap_var", "noise_mad", "edge_density", "blockiness", "bright
          "colourfulness", "saturation_mean", "flat_block_share", "palette_colours_used", "dark_share", "bright_share"}
 
 
+FEATURE_VERSION = 2
+PQ_CLASSES = ["image", "title", "text", "date", "ad", "speaker", "source", "source_logo"]  # finishing per element
+OCR_CLASSES = ["title", "text", "date", "ad", "speaker"]  # never the branding text (outlet name, URL)
+
+
 def feature_group(col: str) -> str:
-    return "encoding" if col in ENCODING else "pixel" if col in PIXEL else "layout"
+    """encoding | pixel | layout | part_quality | ocr | detector (by column name)."""
+    if col in ENCODING:
+        return "encoding"
+    if col in PIXEL:
+        return "pixel"
+    if "_pq_" in col or col.startswith("pq_"):
+        return "part_quality"
+    if "_ocr_" in col:
+        return "ocr"
+    if "_det_" in col:
+        return "detector"
+    return "layout"
+
+
+def feature_element(col: str) -> str:
+    """The card element a feature describes (a part class), or 'whole card'."""
+    c = col[2:] if col.startswith("n_") else col
+    for name in sorted(CLASS_NAMES, key=len, reverse=True):  # source_logo before source
+        if c == name or c.startswith(name + "_"):
+            return name
+    return "whole card"
 FILL = (124, 116, 104)  # ImageNet mean colour: normalises to ~0, carries no information
 VIEW_VERSION = 1
 
@@ -317,6 +342,89 @@ def _layout(boxes, W: int, H: int) -> dict:
     return out
 
 
+def _region_stats(g: np.ndarray, e: np.ndarray) -> dict:
+    """g: grey crop (float), e: ELA crop (float). Sharpness, noise, contrast, ELA level."""
+    lap = g[1:-1, 1:-1] * 4 - g[:-2, 1:-1] - g[2:, 1:-1] - g[1:-1, :-2] - g[1:-1, 2:]
+    return {"sharp": float(np.log1p(lap.var())), "noise": float(np.median(np.abs(lap)) / 0.6745),
+            "contrast": float(np.percentile(g, 95) - np.percentile(g, 5)), "ela": float(e.mean())}
+
+
+def _part_quality(path, boxes, W: int, H: int) -> dict:
+    """Finishing quality of each card element relative to the whole card, and how consistent it is across elements.
+    ELA (error level analysis): re-save at JPEG quality 90 and measure the change; edited / pasted regions usually
+    respond differently from the rest of the image. Computed at native resolution (max side 2048)."""
+    import io
+
+    from PIL import Image
+
+    im = load_rgb(path, max_side=2048)
+    sx, sy = im.size[0] / W, im.size[1] / H
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=90)
+    buf.seek(0)
+    a = np.asarray(im, np.float32)
+    ela = np.abs(a - np.asarray(Image.open(buf).convert("RGB"), np.float32)).mean(-1)
+    g = a @ np.array([0.299, 0.587, 0.114], np.float32)
+    glob = _region_stats(g, ela)
+    out = {"pq_ela_global": glob["ela"]}
+    sharp, elas = {}, {}
+    for c in PQ_CLASSES:
+        bb = [b for b in boxes if b[0] == c]
+        if not bb:
+            continue
+        _, x1, y1, x2, y2 = max(bb, key=lambda b: (b[3] - b[1]) * (b[4] - b[2]))
+        x1, y1 = max(0, int(x1 * sx)), max(0, int(y1 * sy))
+        x2, y2 = min(g.shape[1], int(np.ceil(x2 * sx))), min(g.shape[0], int(np.ceil(y2 * sy)))
+        if x2 - x1 < 8 or y2 - y1 < 8:
+            continue
+        r = _region_stats(g[y1:y2, x1:x2], ela[y1:y2, x1:x2])
+        out[f"{c}_pq_sharp_rel"] = r["sharp"] - glob["sharp"]
+        out[f"{c}_pq_noise_rel"] = r["noise"] / max(glob["noise"], 1e-6)
+        out[f"{c}_pq_contrast"] = r["contrast"]
+        out[f"{c}_pq_ela_rel"] = r["ela"] / max(glob["ela"], 1e-6)
+        sharp[c], elas[c] = r["sharp"], r["ela"]
+    if len(sharp) >= 2:
+        out["pq_sharp_spread"] = float(np.std(list(sharp.values())))
+        out["pq_ela_spread"] = float(np.std(list(elas.values())) / max(glob["ela"], 1e-6))
+    if "image" in sharp and "title" in sharp:
+        out["pq_photo_minus_title_sharp"] = sharp["image"] - sharp["title"]
+        out["pq_photo_over_title_ela"] = elas["image"] / max(elas["title"], 1e-6)
+    return out
+
+
+def _text_stats(t: str) -> dict:
+    t = "" if t is None or (isinstance(t, float) and t != t) else str(t)
+    n = max(len(t.replace(" ", "")), 1)
+    bn = sum("\u0980" <= ch <= "\u09ff" for ch in t)
+    lat = sum(ch.isascii() and ch.isalpha() for ch in t)
+    dig = sum(ch.isdigit() for ch in t)  # ASCII and Bengali digits
+    words = t.split()
+    return {"chars": float(len(t)), "bn_frac": bn / n, "latin_frac": lat / n, "digit_frac": dig / n,
+            "symbol_frac": max(0.0, 1 - (bn + lat + dig) / n), "words": float(len(words)),
+            "word_len": float(np.mean([len(w) for w in words])) if words else 0.0}
+
+
+def detection_ocr_features(images: pd.DataFrame, parts: pd.DataFrame) -> pd.DataFrame:
+    """From phase-2 parts.csv (RT-DETR boxes + EasyOCR text), aligned with `images`:
+    per element detector confidence and count; per non-branding element OCR confidence and text statistics."""
+    rows = []
+    by = {k: g for k, g in parts.groupby("image_id")}
+    for iid in images.image_id:
+        g = by.get(iid)
+        r = {}
+        for c in CLASS_NAMES:
+            p = g[g.name == c] if g is not None else None
+            r[f"{c}_det_n"] = float(len(p)) if p is not None else np.nan
+            r[f"{c}_det_score"] = float(p.score.max()) if p is not None and len(p) else np.nan
+            if c in OCR_CLASSES:
+                if p is not None and len(p):
+                    best = p.loc[p.score.idxmax()]
+                    r[f"{c}_ocr_conf"] = float(best.ocr_conf) if pd.notna(best.ocr_conf) else np.nan
+                    r.update({f"{c}_ocr_{k}": v for k, v in _text_stats(best.text).items()})
+        rows.append(r)
+    return pd.DataFrame(rows)
+
+
 def _features(job) -> dict:
     path, W, H, boxes = job
     import time
@@ -330,6 +438,10 @@ def _features(job) -> dict:
     im = load_rgb(path, max_side=768)
     d.update(_pixel_stats(np.asarray(im, np.uint8)))
     d.update(_layout(boxes, W, H))
+    try:
+        d.update(_part_quality(path, boxes, W, H))
+    except Exception as e:  # one unreadable / odd image must not stop the feature extraction
+        d["_pq_error"] = repr(e)[:200]
     d["_ms"] = (time.perf_counter() - t) * 1000
     return d
 
@@ -341,7 +453,7 @@ def design_features(images: pd.DataFrame, boxes: pd.DataFrame, cache_dir: Path, 
 
     by = {k: list(zip(g.name, g.x1, g.y1, g.x2, g.y2)) for k, g in boxes.groupby("image_id")}
     jobs = [(r.path, int(r.width), int(r.height), by.get(r.image_id, [])) for r in images.itertuples(index=False)]
-    key = hashlib.md5((repr(jobs) + f"#f{VIEW_VERSION}").encode()).hexdigest()[:16]
+    key = hashlib.md5((repr(jobs) + f"#f{FEATURE_VERSION}").encode()).hexdigest()[:16]
     f = Path(cache_dir) / f"auth_features_{len(jobs)}_{key}.csv"
     if f.exists():
         log(f"[cache] design features loaded from {f.name}")

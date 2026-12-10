@@ -56,6 +56,7 @@ class Phase3:
     logger: object
     device: object
     features: pd.DataFrame | None = None
+    parts: pd.DataFrame | None = None       # phase-2 parts.csv (detector boxes + OCR text), optional
     views: dict = field(default_factory=dict)
     _gpu: dict = field(default_factory=dict)
     _lock: threading.RLock = field(default_factory=threading.RLock)
@@ -91,7 +92,19 @@ class Phase3:
     def design(self) -> pd.DataFrame:
         with self._lock:
             if self.features is None:
-                self.features = AD.design_features(self.images, self.boxes, CACHE_DIR, log=self.logger.info)
+                f = AD.design_features(self.images, self.boxes, CACHE_DIR, log=self.logger.info)
+                if self.parts is not None:
+                    try:
+                        f = pd.concat([f, AD.detection_ocr_features(self.images, self.parts)], axis=1)
+                    except Exception as e:  # optional features: never stop the phase on them
+                        self.logger.warning(f"[features] detector / OCR features skipped: {e!r}")
+                if "_pq_error" in f:
+                    n = int(f["_pq_error"].notna().sum())
+                    if n:
+                        self.logger.warning(f"[features] element-quality features failed on {n} images (NaN)")
+                self.features = f
+                g = pd.Series([AD.feature_group(c) for c in f.columns if not c.startswith("_")]).value_counts()
+                self.logger.info(f"[features] {int(g.sum())} design features by group: {g.to_dict()}")
             return self.features
 
 
@@ -153,7 +166,7 @@ def prepare(cfg: Cfg) -> Phase3:
                                                             replace=False)]
     AP.plot_samples(images, pick, J.path("dataset", "auth_samples"), "Training samples (real first, then fake)", show)
 
-    ctx = Phase3(cfg, images, boxes, out, J, log, device)
+    ctx = Phase3(cfg, images, boxes, out, J, log, device, parts=_load_parts(cfg, log))
 
     # design-quality features: univariate separability on TRAIN (dataset description, not model selection)
     feats = ctx.design()
@@ -175,6 +188,20 @@ def prepare(cfg: Cfg) -> Phase3:
         J.table(fa.sort_values("auc"), "design_feature_auc_train", "dataset")
         AP.plot_feature_auc(fa, J.path("dataset", "design_feature_auc"),
                             "Design features that separate real and fake cards (train split, univariate)", show)
+
+    J.note("Design features",
+           "Groups (pcv/data/authenticity.py): encoding = file size, dimensions and JPEG settings (how the file was "
+           "exported, largely an outlet / platform fingerprint); pixel = whole-card finishing (sharpness, noise, JPEG "
+           "blockiness, colourfulness, flat-area share, palette size); part_quality = finishing of each element (photo, "
+           "headline, text, date, ad, speaker, outlet name, logo) relative to the whole card, error-level analysis "
+           "(re-save at JPEG quality 90) and the spread of sharpness / ELA across elements, at native resolution; "
+           "layout = position and size of every annotated part; detector = phase-2 RT-DETR confidence and count per "
+           "element; ocr = phase-2 EasyOCR confidence and character statistics of the non-branding elements. "
+           "Element features use the annotated boxes; detector / OCR features use phase-2 predictions "
+           + ("(found)" if ctx.parts is not None else "(not attached in this run, so absent)") +
+           ". The phase-2 detector was trained on the train split, so its train-split outputs are optimistic; val and "
+           "test outputs are genuine predictions. Gradient-boosting variants use subsets of the groups to show which "
+           "kind of cue carries the decision; permutation importance is summed per element and per group.")
 
     # what each model sees
     vnames = [v for v in cfg.get_path("viz.view_examples", ["full", "masked", "patches", "crops"]) if v in cfg.views]
@@ -208,6 +235,27 @@ def prepare(cfg: Cfg) -> Phase3:
            "The given split shares outlets between train and test; LOSO measures whether the learned cues transfer to "
            "an outlet never seen in training.")
     return ctx
+
+
+def _load_parts(cfg: Cfg, log) -> pd.DataFrame | None:
+    """Phase-2 parts.csv (attach the phase-2 notebook output on Kaggle); None if not found."""
+    from ..paths import find_input
+
+    hint = cfg.get_path("data.phase2_parts", "phase2_detection/parts")
+    cands = []
+    try:
+        cands.append(find_input(["parts.csv", "cards.csv"], hint=hint))
+    except FileNotFoundError:
+        pass
+    cands.append(OUTPUT_DIR / "phase2_detection" / "parts")
+    for d in cands:
+        if (d / "parts.csv").exists():
+            p = pd.read_csv(d / "parts.csv", encoding="utf-8")
+            log.info(f"phase-2 parts: {d / 'parts.csv'} ({len(p)} detected parts, {p.image_id.nunique()} images) "
+                     "-> detector + OCR features")
+            return p
+    log.warning("phase-2 parts.csv not found (attach the phase-2 notebook output) — detector / OCR features skipped")
+    return None
 
 
 # ====================================================================== specs / splits
@@ -604,6 +652,13 @@ def run_model(ctx: Phase3, spec: dict, protocol: str = "given", device=None, pos
             shutil.copy(mdir / "importance.csv", rdir / "importance.csv")
             AP.plot_importance(imp, rdir / "importance", f"{title} — permutation importance (validation)",
                                "importance" in show_keys)
+            imp["element"] = imp.feature.map(AD.feature_element)
+            imp["group"] = imp.feature.map(AD.feature_group)
+            for key in ("element", "group"):
+                agg = imp.groupby(key, as_index=False).agg(mean=("mean", "sum"), std=("std", lambda s: float(np.sqrt((s ** 2).sum()))))
+                agg.to_csv(rdir / f"importance_by_{key}.csv", index=False)
+                AP.plot_importance(agg.rename(columns={key: "feature"}), rdir / f"importance_by_{key}",
+                                   f"{title} — importance per card {key} (sum of its features)", "importance" in show_keys)
         save_json(full, rdir / "metrics.json")
         log.info(f"  [{name}] test @{op}: acc {test_op['accuracy']:.4f} bal-acc {test_op['balanced_accuracy']:.4f} "
                  f"f1 {test_op['f1']:.4f} auc {test_op['roc_auc']:.4f} | {(time.perf_counter() - t0) / 60:.1f} min")
@@ -917,7 +972,7 @@ def compare(ctx: Phase3, show: bool = True) -> pd.DataFrame:
             J.table(mc, f"auth_mcnemar_vs_{pick}")
     if "cam_branding_mass" in df and df.cam_branding_mass.notna().any():
         AP.plot_branding_attention(df.dropna(subset=["cam_branding_mass"]), fig / "auth_branding_attention", show)
-    pairs = cfg.get_path("compare.mask_pairs", []) or []
+    pairs = (cfg.get_path("compare.pairs", []) or []) + (cfg.get_path("compare.mask_pairs", []) or [])
     mrows = []
     for a, b in pairs:
         if a in set(df.model) and b in set(df.model):
@@ -925,10 +980,10 @@ def compare(ctx: Phase3, show: bool = True) -> pd.DataFrame:
             for k in ("test_roc_auc", "test_balanced_accuracy", "loso_pooled_auc", "loso_pooled_bal_acc",
                       "cam_branding_mass"):
                 if k in df:
-                    mrows.append({"unmasked": a, "masked": b, "metric": k, "unmasked_value": ra.get(k),
-                                  "masked_value": rb.get(k), "delta": rb.get(k) - ra.get(k)})
+                    mrows.append({"model_a": a, "model_b": b, "metric": k, "a": ra.get(k), "b": rb.get(k),
+                                  "delta_b_minus_a": rb.get(k) - ra.get(k)})
     if mrows:
-        J.table(pd.DataFrame(mrows), "auth_masking_effect")
+        J.table(pd.DataFrame(mrows), "auth_pairwise_effects")
     if len(folds):
         J.table(folds, "loso_folds")
         J.table(pooled, "loso_pooled")

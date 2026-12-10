@@ -280,7 +280,9 @@ research/phase2_detection/
 | Accelerator | GPU T4 ×2 |
 | Internet | **On** (GitHub clone, pretrained weights for EfficientNet / ConvNeXt / DINOv2 / SigLIP) |
 
-No phase 1 or phase 2 outputs are needed: the branding boxes and part crops come from the dataset's own box labels.
+| Phase-2 output (optional input) | **Add Input → Notebook Output →** the finished phase-2 notebook: its `parts/parts.csv` gives the RT-DETR + EasyOCR features. Without it those features are skipped (logged) |
+
+The branding boxes and part crops come from the dataset's own box labels.
 
 ## Run 1: quick test (about 15 minutes, interactive)
 1. Import the notebook, attach the dataset, set GPU T4 ×2 and Internet on.
@@ -294,15 +296,16 @@ No phase 1 or phase 2 outputs are needed: the branding boxes and part crops come
 and unzip them into the repo root (see the table at the top).
 
 ## What runs
-- **11 models** on the dataset split, two at a time (one per T4): EfficientNet-B0 + MLP on the whole card and on the
+- **13 models** on the dataset split, two at a time (one per T4): EfficientNet-B0 + MLP on the whole card and on the
   branding-masked card, EfficientNetV2-S (512 px) and ConvNeXt-T on the masked card, native-resolution SRM patches,
   card + part-crop fusion, DINOv2-B and SigLIP-B embeddings + MLP, design features + gradient boosting
-  (all features, without encoding/size, and finishing quality only).
-- **Leave-one-outlet-out:** 7 models × 5 outlets, 15 epochs per fold (the 3 feature models take seconds).
+  (all features, without encoding/size, finishing quality only, element-level only), plus the multi-scale
+  EfficientNet-B0 + MLP (4 stages, avg + max pooled) on the masked card.
+- **Leave-one-outlet-out:** 9 models × 5 outlets, 15 epochs per fold (the 4 feature models take seconds).
 - Speed (GPU fp16, batch 1 and 32) for every model, one at a time after training.
 
 ## What to send back
-- `research/phase3_authenticity/tables/auth_leaderboard.md`, `loso_pooled.md`, `loso_folds.md`, `auth_masking_effect.md`
+- `research/phase3_authenticity/tables/auth_leaderboard.md`, `loso_pooled.md`, `loso_folds.md`, `auth_pairwise_effects.md`
 - `research/phase3_authenticity/dataset/design_feature_auc_train.md`
 - any `FAILED` lines, `error.json` or warnings from `outputs/phase3_authenticity/run.log`
 

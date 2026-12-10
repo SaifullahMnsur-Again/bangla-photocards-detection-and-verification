@@ -2,6 +2,8 @@
 
     TimmMLP      a timm backbone (global-pooled features) + MLP head. "EfficientNet-B0 + MLP" is
                  TimmMLP("efficientnet_b0"). Exposes forward_features / forward_head for Grad-CAM.
+    TimmMSMLP    the same backbone and MLP, but the MLP sees several stages (fine texture -> layout), each
+                 pooled by average AND max (global level + strongest local evidence) -> multi-scale CNN + MLP.
     PatchMIL     the same backbone on native-resolution patches; image score = mean of the patch
                  log-probabilities. Optional SRM noise-residual channels (fixed high-pass filters) expose
                  editing / re-compression traces that colour images hide.
@@ -48,6 +50,34 @@ class TimmMLP(nn.Module):
 
     def forward(self, x):
         return self.forward_head(self.forward_features(x))
+
+
+class TimmMSMLP(nn.Module):
+    """Multi-scale CNN + MLP. Early stages carry finishing cues (sharpness, compression, resampling of pasted
+    elements, font edges); the last stage carries layout. Average pooling keeps the global level of a cue, max
+    pooling keeps its strongest local occurrence (one badly pasted logo is ~1 % of the card and vanishes in an
+    average). Each stage: [avg, max] -> LayerNorm -> Linear(proj); all stages concatenated -> MLP."""
+
+    def __init__(self, timm_name: str, pretrained: bool = True, stages=(1, 2, 3, 4), proj: int = 128,
+                 hidden: int = 256, drop: float = 0.3, drop_rate: float = 0.2, **kw):
+        super().__init__()
+        import timm
+
+        self.backbone = timm.create_model(timm_name, pretrained=pretrained, features_only=True,
+                                          out_indices=tuple(stages), **kw)
+        chans = self.backbone.feature_info.channels()
+        self.pretrained_cfg = getattr(self.backbone, "pretrained_cfg", None) or {}
+        self.projs = nn.ModuleList(nn.Sequential(nn.LayerNorm(2 * c), nn.Linear(2 * c, proj), nn.GELU()) for c in chans)
+        self.num_features = proj * len(chans)
+        self.head = mlp(self.num_features, hidden, drop)
+
+    def get_classifier(self):
+        return nn.ModuleList([self.projs, self.head])
+
+    def forward(self, x):
+        z = [p(torch.cat([f.float().mean((2, 3)), f.float().amax((2, 3))], 1))
+             for f, p in zip(self.backbone(x), self.projs)]
+        return self.head(torch.cat(z, 1))
 
 
 class SRM(nn.Module):
@@ -135,6 +165,9 @@ def build(spec: dict, pretrained: bool = True, n_crops: int = 0) -> nn.Module:
     common = dict(hidden=int(spec.get("head_hidden", 256)), drop=float(spec.get("head_dropout", 0.3)),
                   drop_rate=float(spec.get("drop_rate", 0.2)))
     t = spec["type"]
+    if t == "cnn" and spec.get("head") == "multiscale":
+        return TimmMSMLP(spec["timm"], pretrained, stages=tuple(spec.get("stages", (1, 2, 3, 4))),
+                         proj=int(spec.get("stage_proj", 128)), **common, **kw)
     if t == "cnn":
         return TimmMLP(spec["timm"], pretrained, **common, **kw)
     if t == "patches":

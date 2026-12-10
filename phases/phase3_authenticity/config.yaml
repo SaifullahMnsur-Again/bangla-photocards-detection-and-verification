@@ -14,6 +14,7 @@ data:
   cross_split_duplicates: drop
   debug_fraction: null             # e.g. 0.2 for a quick pipeline check
   branding: [source, source_logo, url, qr_code]   # greyed out in the *masked* views (outlet name, logo, URL, QR)
+  phase2_parts: phase2_detection/parts   # phase-2 parts.csv (detector + OCR features); optional, searched in inputs
 
 views:                  # decoded once (all CPU cores), cached, copied to each GPU
   full:      {kind: full, size: 384}
@@ -61,6 +62,8 @@ models:                 # heavy first so both GPUs finish together
   - {name: effb0_mlp,          type: cnn, timm: efficientnet_b0.ra_in1k, view: full, batch_size: 48}
   # same model, outlet name / logo / URL / QR greyed out -> judges the design, not the brand
   - {name: effb0_mlp_masked,   type: cnn, timm: efficientnet_b0.ra_in1k, view: masked, batch_size: 48}
+  # multi-scale CNN + MLP: same backbone + MLP, but the MLP sees 4 stages (fine texture -> layout), avg + max pooled
+  - {name: effb0_ms_mlp_masked, type: cnn, head: multiscale, timm: efficientnet_b0.ra_in1k, view: masked, batch_size: 48}
   # stronger CNNs on the masked card (higher resolution for finishing detail)
   - {name: effv2s_masked_hr,   type: cnn, timm: tf_efficientnetv2_s.in21k_ft_in1k, view: masked_hr, batch_size: 16, lr: 1.0e-4}
   - {name: convnext_t_masked,  type: cnn, timm: convnext_tiny.in12k_ft_in1k, view: masked, lr: 1.0e-4}
@@ -72,24 +75,33 @@ models:                 # heavy first so both GPUs finish together
   - {name: dinov2_b_mlp,       type: frozen, timm: vit_base_patch14_dinov2.lvd142m, view: masked_hr, img_size: 448, timm_kwargs: {img_size: 448}}
   - {name: siglip_b_mlp,       type: frozen, timm: vit_base_patch16_siglip_384.webli, view: masked, img_size: 384}
   # interpretable design features -> gradient boosting, by feature group (data/authenticity.py):
-  #   encoding = file / JPEG / size (export settings: likely an outlet fingerprint)
-  #   pixel    = finishing quality: sharpness, noise, blockiness, colour, flat areas (template-agnostic)
-  #   layout   = where the parts sit (template-specific)
+  #   encoding     = file / JPEG / size (export settings: likely an outlet fingerprint)
+  #   pixel        = whole-card finishing: sharpness, noise, blockiness, colour, flat areas
+  #   part_quality = finishing of EACH element (photo, headline, date, ad, logo, ...) relative to the card, ELA,
+  #                  and how inconsistent it is across elements (pasted / edited elements stand out)
+  #   layout       = where the parts sit (template-specific)
+  #   detector     = phase-2 RT-DETR confidence + count per element      } need the phase-2 notebook output
+  #   ocr          = phase-2 EasyOCR confidence + text statistics of the  } attached (else skipped)
+  #                  non-branding elements (headline, text, date, ad, speaker)
   - {name: design_gbm,         type: features, max_iter: 500, learning_rate: 0.05, max_leaf_nodes: 15}
-  - {name: design_gbm_noenc,   type: features, feature_groups: [pixel, layout], max_iter: 500, learning_rate: 0.05, max_leaf_nodes: 15}
-  - {name: quality_gbm,        type: features, feature_groups: [pixel], max_iter: 500, learning_rate: 0.05, max_leaf_nodes: 15}
+  - {name: design_gbm_noenc,   type: features, feature_groups: [pixel, part_quality, layout, detector, ocr], max_iter: 500, learning_rate: 0.05, max_leaf_nodes: 15}
+  - {name: quality_gbm,        type: features, feature_groups: [pixel, part_quality], max_iter: 500, learning_rate: 0.05, max_leaf_nodes: 15}
+  - {name: element_gbm,        type: features, feature_groups: [part_quality, detector, ocr], max_iter: 500, learning_rate: 0.05, max_leaf_nodes: 15}
 
 preferred: effb0_mlp_masked       # highlighted + frozen by finalize("preferred"); null = validation auto pick
 selection: {metric: val_roc_auc, tolerance: 0.005, cost: gpu_fp16_bs1_ms}
 
 loso:                   # leave-one-outlet-out: is the learned cue transferable to an outlet never seen in training?
   enabled: true
-  models: [effb0_mlp, effb0_mlp_masked, srm_patches_effb0, dinov2_b_mlp, design_gbm, design_gbm_noenc, quality_gbm]
+  models: [effb0_mlp, effb0_mlp_masked, effb0_ms_mlp_masked, srm_patches_effb0, dinov2_b_mlp, design_gbm, design_gbm_noenc, quality_gbm, element_gbm]
   sources: null         # null = every outlet in the data
   epochs: 15            # torch models per fold (cheaper than the main run)
 
 compare:
-  mask_pairs: [[effb0_mlp, effb0_mlp_masked]]   # same model with / without branding -> effect table
+  pairs:                # model_a vs model_b on every metric -> tables/auth_pairwise_effects
+    - [effb0_mlp, effb0_mlp_masked]             # effect of hiding the branding
+    - [effb0_mlp_masked, effb0_ms_mlp_masked]   # effect of multi-scale features (same backbone, same input)
+    - [design_gbm, design_gbm_noenc]            # effect of dropping the encoding / size fingerprint
 
 eval:
   operating_point: max_f1   # threshold chosen on VALIDATION (max_f1 | 0.5 | recall@0.95)
