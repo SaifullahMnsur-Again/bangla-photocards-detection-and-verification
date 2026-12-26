@@ -12,7 +12,7 @@ describe the verdicts.
 | Evidence | `p4.retrieve(ctx)` | search → fetch → passages → ranking (multilingual-e5); evidence sets `all` / `no_factcheck`; QR check |
 | Verdicts | `p4.run_models(ctx)` | every SLM × card × query flow × evidence set: supported / refuted / not enough evidence |
 | Compare | `p4.compare(ctx)` | decision rate, stability under option order, sensitivity, kappa between models, speed |
-| Final | `p4.finalize(ctx, model="preferred")` | chosen configuration, final verdicts, explanations, `final/gallery.html` |
+| Final | `p4.finalize(ctx, model="preferred")` | chosen configuration, final verdicts, explanations, `final/gallery.html`, card images with verdicts (inline + `final/verdict_cards*.jpg`) |
 
 **Search (no API keys):** `ddgs` web + news search, Google News RSS (date window around the card date), Google News
 restricted to Bangladeshi outlet sites, web search on fact-checking sites (Rumor Scanner, FactWatch, Dismislab), the

@@ -95,7 +95,9 @@ compare:
 
 finalize:
   explain_n: 40           # cards with a generated two-sentence explanation (chosen model; for reading only)
-  gallery_n: 60
+  gallery_n: 60           # cards in final/gallery.html (card image, claim, evidence, verdict)
+  show_n: 8               # of those, shown inline in the notebook
+  grid_per_verdict: 4     # cards per verdict in the photo grid final/verdict_cards.jpg
 
 eval:
   bootstrap: 1000

@@ -197,3 +197,44 @@ def plot_by_card_label(d: pd.DataFrame, out: Path, show=False):
 
     return emit([Panel("by_label", "Verdicts on real vs forged cards (descriptive, not accuracy)", draw,
                        (8, 0.36 * len(d) + 2))], out, None, show)
+
+
+def plot_verdict_cards(items: list[dict], out: Path, title: str, show=False, per_row: int = 4):
+    """Photo grid of cards with their verdicts (JPEG). items: {image (PIL), verdict, p (dict verdict -> prob),
+    stable (bool), outlet, card_label}. The verdict is a coloured band over the card; captions are English only
+    (Bengali cannot be shaped by matplotlib: read the claims in the HTML gallery)."""
+    from .plots import CELL
+    from .style import PLOT_LOCK, plt, save
+
+    if not items:
+        return None
+    rows = int(np.ceil(len(items) / per_row))
+    with PLOT_LOCK:
+        fig, ax = plt.subplots(rows, per_row, figsize=(per_row * CELL, rows * (CELL + 0.75) + 0.5), squeeze=False)
+        for k, a in enumerate(ax.ravel()):
+            a.axis("off")
+            if k >= len(items):
+                continue
+            it = items[k]
+            v = it["verdict"]
+            col = VERDICT_COLORS.get(v, GREY)
+            a.imshow(it["image"])
+            a.axis("on")  # spines drawn as a coloured frame; no ticks or grid
+            a.set_xticks([])
+            a.set_yticks([])
+            a.grid(False)
+            for s in a.spines.values():
+                s.set_visible(True)
+                s.set_edgecolor(col)
+                s.set_linewidth(3)
+            a.text(0.5, 1.0, f"{VERDICT_NAMES.get(v, v).upper()}  {it['p'].get(v, float('nan')):.2f}",
+                   transform=a.transAxes, ha="center", va="bottom", fontsize=9, fontweight="bold", color="white",
+                   bbox=dict(boxstyle="square,pad=0.3", facecolor=col, edgecolor=col))
+            p = it["p"]
+            a.text(0.5, -0.02, f"S {p.get('supported', 0):.2f} · R {p.get('refuted', 0):.2f} · NEE {p.get('nee', 0):.2f}"
+                               f"{'' if it.get('stable', True) else '  (order-unstable)'}\n"
+                               f"{it.get('outlet', '')} · card: {it.get('card_label', '')}",
+                   transform=a.transAxes, ha="center", va="top", fontsize=7.5, color=INK2)
+        fig.suptitle(title, fontweight="bold", fontsize=12)
+        fig.tight_layout()
+        return save(fig, out, show, pdf=False, photo=True)

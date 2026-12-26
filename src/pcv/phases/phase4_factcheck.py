@@ -801,7 +801,8 @@ def finalize(ctx: Phase4, model: str = "preferred", show: bool = True) -> dict:
               "summary": row.iloc[0].to_dict() if len(row) else {}}
     save_json(chosen, ctx.journal.root / "selection.json")
     save_json(chosen, fdir / "selection.json")
-    _gallery(ctx, fv, expl, ctx.journal.path("final", "gallery.html"))
+    root = _image_root(ctx)
+    style, cards = _gallery(ctx, fv, expl, ctx.journal.path("final", "gallery.html"), root)
     ctx.logger.info(f"FINAL = {name} ({why})")
     ctx.journal.write_index(TITLE, "Is the news in a photocard true? Verdicts from web evidence and small language "
                                    "models; label-free measures only (no news-truth labels before the final stage). "
@@ -814,6 +815,17 @@ def finalize(ctx: Phase4, model: str = "preferred", show: bool = True) -> dict:
             display(Markdown(f"### Chosen fact-checking configuration: `{name}` · flow `{mf}` · evidence `{me}`\n\n_{why}_"))
             _show(row.round(3))
             _show(fv.verdict.value_counts().rename("cards").to_frame())
+        except ImportError:
+            pass
+    _verdict_grid(ctx, fv, root, name, show)
+    n_inline = int(ctx.cfg.get_path("finalize.show_n", 8))
+    if show and n_inline > 0 and cards:
+        try:
+            from IPython.display import HTML, display
+
+            display(HTML(f"<div class='pcvg'>{style}<h3>Cards with claim, evidence and verdict (first {min(n_inline, len(cards))}"
+                         f" of {len(cards)}; all in research/{ctx.out.name}/final/gallery.html)</h3>"
+                         + "".join(cards[:n_inline]) + "</div>"))
         except ImportError:
             pass
     return chosen
@@ -862,53 +874,101 @@ def _thumb(path: Path, side: int = 320) -> str:
         return ""
 
 
-def _gallery(ctx: Phase4, fv: pd.DataFrame, expl: dict, out: Path):
-    """HTML page (browser renders Bengali): card, OCR text, claim, evidence, verdict probabilities, explanation."""
-    n = int(ctx.cfg.get_path("finalize.gallery_n", 60))
-    pick = list(expl) + [i for i in fv.image_id if i not in expl]
-    pick = pick[:n]
-    root = None
+def _image_root(ctx: Phase4):
+    """classification-detection-dataset-v1 root (card images), or None when it is not attached."""
     try:
         from ..data import detection as DD
 
-        root = DD.resolve_det_root(ctx.cfg.data)
-    except Exception:
-        pass
+        return DD.resolve_det_root(ctx.cfg.data)
+    except Exception as e:
+        ctx.logger.warning(f"card images not found (attach classification-detection-dataset-v1): {e}")
+        return None
+
+
+def _card_path(root, split: str, img: str) -> Path | None:
+    if root is None:
+        return None
+    for sp in (split, "train", "val", "test"):
+        p = Path(root) / sp / "images" / img
+        if p.exists():
+            return p
+    return None
+
+
+def _gallery(ctx: Phase4, fv: pd.DataFrame, expl: dict, out: Path, root=None) -> tuple[str, list[str]]:
+    """HTML page (browser renders Bengali): card, OCR text, claim, evidence, verdict probabilities, explanation.
+    Returns (page head, per-card HTML blocks) so the notebook can show the first cards inline."""
+    n = int(ctx.cfg.get_path("finalize.gallery_n", 60))
+    pick = list(expl) + [i for i in fv.image_id if i not in expl]
+    pick = pick[:n]
     E = _load_evidence(ctx)
     mf, me = ctx.main()
     c = ctx.claims.set_index("image_id")
     v = fv.set_index("image_id")
     esc = html.escape
-    parts = ["<html><head><meta charset='utf-8'><title>Phase 4 gallery</title><style>body{font-family:sans-serif;"
-             "max-width:1100px;margin:auto}.card{display:flex;gap:16px;border-bottom:1px solid #ddd;padding:12px 0}"
-             "img{width:300px;height:auto}.ev{font-size:13px;color:#333}.v{font-weight:bold}</style></head><body>",
+    style = ("<style>.pcvg{font-family:sans-serif;max-width:1100px}.pcvg .card{display:flex;gap:16px;"
+             "border-bottom:1px solid #ddd;padding:12px 0}.pcvg img{width:300px;height:auto}.pcvg .ev{font-size:13px;"
+             "color:#333}.pcvg .v{font-weight:bold;padding:2px 6px;color:white;display:inline-block}</style>")
+    vcol = {"supported": "#00b894", "refuted": "#ec4647", "nee": "#9c9c9c"}
+    cards = []
+    parts = ["<html><head><meta charset='utf-8'><title>Phase 4 gallery</title>" + style + "</head>"
+             "<body class='pcvg' style='margin:auto'>",
              f"<h1>Phase 4 — verdicts ({esc(str(v.index.size))} cards; flow {esc(mf)}, evidence {esc(me)})</h1>",
              "<p>Verdicts come from web evidence only; the card label (real / forged card) is shown for orientation "
              "and is not the truth of the news.</p>"]
     for img in pick:
         r, x = c.loc[img], v.loc[img]
-        src = ""
-        if root is not None:
-            for sp in (r.split, "train", "val", "test"):
-                p = Path(root) / sp / "images" / img
-                if p.exists():
-                    src = _thumb(p)
-                    break
+        cp = _card_path(root, r.split, img)
+        src = _thumb(cp) if cp is not None else ""
         evs = E[(E.image_id == img) & (E.flow == mf) & (E.evset == me)].sort_values("rank")
         evh = "".join(f"<li>[{int(e['rank'])}] <b>{esc(e.domain)}</b> {esc(str(e.date))} ({e.kind}, {e.origin}, "
                       f"{float(e.score):.2f}) — {esc(str(e.text)[:400])} <a href='{esc(e.url)}'>link</a></li>"
                       for _, e in evs.iterrows())
-        parts.append(
+        cards.append(
             f"<div class='card'><div>{'<img src=' + chr(39) + src + chr(39) + '>' if src else ''}<br>{esc(img)}<br>"
             f"outlet: {esc(str(r.source))} · card label: {'forged' if int(r.is_fake) else 'real'}</div><div>"
             f"<p><b>OCR headline:</b> {esc(str(r.title_ocr))}<br><b>claim ({esc(mf)}):</b> {esc(str(x.claim))}<br>"
             f"<b>date:</b> {esc(str(r.date_ocr))} → {esc(str(r.date))} · <b>QR:</b> {esc(str(r.qr_url))}</p>"
-            f"<p class='v'>verdict: {esc(str(x.verdict))} (supported {x.p_supported:.2f}, refuted {x.p_refuted:.2f}, "
+            f"<p><span class='v' style='background:{vcol.get(str(x.verdict), '#9c9c9c')}'>verdict: "
+            f"{esc(str(x.verdict))}</span> (supported {x.p_supported:.2f}, refuted {x.p_refuted:.2f}, "
             f"not enough evidence {x.p_nee:.2f}; same in every option order: {bool(x.order_agree)})</p>"
             + (f"<p><i>{esc(expl[img])}</i></p>" if img in expl else "") +
             f"<ol class='ev'>{evh or '<li>no evidence found</li>'}</ol></div></div>")
-    parts.append("</body></html>")
-    Path(out).write_text("".join(parts), encoding="utf-8")
+    Path(out).write_text("".join(parts + cards + ["</body></html>"]), encoding="utf-8")
+    return style, cards
+
+
+def _verdict_grid(ctx: Phase4, fv: pd.DataFrame, root, name: str, show: bool) -> None:
+    """JPEG photo grid of cards with their verdicts: up to finalize.grid_per_verdict cards per verdict (most
+    confident first), one grid per verdict and one with all verdicts together (final/verdict_cards*.jpg)."""
+    k = int(ctx.cfg.get_path("finalize.grid_per_verdict", 4))
+    if k <= 0 or root is None:
+        return
+    from ..data.detection import load_rgb
+
+    c = ctx.claims.set_index("image_id")
+    d = fv[fv.scored].copy() if "scored" in fv else fv.copy()
+    d["p_top"] = [getattr(r, f"p_{r.verdict}", np.nan) for r in d.itertuples(index=False)]
+    mf, me = ctx.main()
+    allitems = []
+    for verdict in S.VERDICTS:
+        g = d[d.verdict == verdict].sort_values("p_top", ascending=False).head(k)
+        items = []
+        for r in g.itertuples(index=False):
+            cp = _card_path(root, c.loc[r.image_id].split, r.image_id)
+            if cp is None:
+                continue
+            items.append({"image": load_rgb(cp, max_side=640), "verdict": verdict,
+                          "p": {v: float(getattr(r, f"p_{v}")) for v in S.VERDICTS},
+                          "stable": bool(r.order_agree), "outlet": str(c.loc[r.image_id].source),
+                          "card_label": "forged" if int(c.loc[r.image_id].is_fake) else "real"})
+        if items:
+            FP.plot_verdict_cards(items, ctx.journal.path("final", f"verdict_cards__{verdict}"),
+                                  f"{FP.VERDICT_NAMES[verdict].capitalize()} ({name}, flow {mf}, evidence {me})")
+        allitems += items
+    FP.plot_verdict_cards(allitems, ctx.journal.path("final", "verdict_cards"),
+                          f"Cards and news verdicts ({name}, flow {mf}, evidence {me}); card label = look, not news truth",
+                          show)
 
 
 # ====================================================================== download

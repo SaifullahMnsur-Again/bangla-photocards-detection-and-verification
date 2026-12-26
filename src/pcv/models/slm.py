@@ -12,8 +12,11 @@ import gc
 import json
 import os
 import re
+import threading
 
 import numpy as np
+
+_LOAD_LOCK = threading.Lock()  # model loading is serialised across the per-GPU threads (see SLM.__init__)
 
 VERDICTS = ("supported", "refuted", "nee")  # nee = not enough evidence
 OPTION_TEXT = {
@@ -96,22 +99,36 @@ class SLM:
         if spec.get("attn"):
             kw["attn_implementation"] = spec["attn"]
         errs, self.model = [], None
-        for cls_name in ("AutoModelForCausalLM", "AutoModelForImageTextToText", "AutoModelForMultimodalLM"):
-            cls = getattr(transformers, cls_name, None)
-            if cls is None:
-                continue
-            try:
-                self.model = cls.from_pretrained(hf_id, **kw)
-                self.loader = cls_name
-                break
-            except (ValueError, KeyError, TypeError, OSError) as e:
-                errs.append(f"{cls_name}: {str(e)[:160]}")
-                if isinstance(e, OSError) and ("gated" in str(e).lower() or "401" in str(e) or "403" in str(e)):
-                    raise RuntimeError(f"{hf_id} is gated: accept its licence on Hugging Face and add a Kaggle secret "
-                                       "HF_TOKEN") from e
-        if self.model is None:
-            raise RuntimeError(f"could not load {hf_id}: " + " | ".join(errs))
-        self.model.to(device).eval()
+        # One load at a time across threads: recent transformers builds the model on the meta device and ties the
+        # embeddings in process-global state, so two threads loading at once leave lm_head on meta ("Cannot copy
+        # out of meta tensor", "lm_head.weight MISSING"). Inference afterwards runs in parallel on both GPUs.
+        with _LOAD_LOCK:
+            for cls_name in ("AutoModelForCausalLM", "AutoModelForImageTextToText", "AutoModelForMultimodalLM"):
+                cls = getattr(transformers, cls_name, None)
+                if cls is None:
+                    continue
+                try:
+                    try:  # straight onto the target GPU (accelerate), no CPU copy and no .to() afterwards
+                        self.model = cls.from_pretrained(hf_id, device_map={"": str(device)}, **kw)
+                    except (ImportError, TypeError) as e:
+                        errs.append(f"{cls_name} device_map: {str(e)[:120]}")
+                        self.model = cls.from_pretrained(hf_id, **kw).to(device)
+                    self.loader = cls_name
+                    break
+                except (ValueError, KeyError, TypeError, OSError) as e:
+                    errs.append(f"{cls_name}: {str(e)[:160]}")
+                    if isinstance(e, OSError) and ("gated" in str(e).lower() or "401" in str(e) or "403" in str(e)):
+                        raise RuntimeError(f"{hf_id} is gated: accept its licence on Hugging Face and add a Kaggle "
+                                           "secret HF_TOKEN") from e
+            if self.model is None:
+                raise RuntimeError(f"could not load {hf_id}: " + " | ".join(errs))
+            meta = [n for n, p in self.model.named_parameters() if p.is_meta]
+            if meta and hasattr(self.model, "tie_weights"):
+                self.model.tie_weights()
+                meta = [n for n, p in self.model.named_parameters() if p.is_meta]
+            if meta:
+                raise RuntimeError(f"{hf_id}: weights left on the meta device after loading: {meta[:5]}")
+        self.model.eval()
         self.params_B = sum(p.numel() for p in self.model.parameters()) / 1e9
         self.chat = bool(getattr(self.tok, "chat_template", None)) and spec.get("kind", "chat") != "base"
         if self.tok.pad_token_id is None:
