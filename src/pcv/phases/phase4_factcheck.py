@@ -177,22 +177,48 @@ def prepare(cfg: Cfg) -> Phase4:
 
 
 def _load_cards(cfg: Cfg, log) -> pd.DataFrame:
-    from ..paths import find_input
+    """phase-2 cards.csv: the data.phase2_cards hint, any cards.csv among the inputs (any depth), a cards.csv
+    inside an attached zip (e.g. phase2_detection_parts.zip of the phase-2 notebook output), or a local run."""
+    import zipfile
+
+    from ..paths import INPUT_DIR, find_input
+
+    def read(p: Path) -> pd.DataFrame:
+        c = pd.read_csv(p, encoding="utf-8", keep_default_na=False)
+        log.info(f"phase-2 cards: {p} ({len(c)} cards)")
+        return c
 
     hint = cfg.get_path("data.phase2_cards", "phase2_detection/parts")
-    cands = []
+    hp = Path(str(hint))
+    if hp.suffix == ".csv" and hp.is_file():
+        return read(hp)
     try:
-        cands.append(find_input(["cards.csv"], hint=hint))
+        return read(find_input(["cards.csv"], hint=hint) / "cards.csv")
     except FileNotFoundError:
         pass
-    cands.append(OUTPUT_DIR / "phase2_detection" / "parts")
-    for d in cands:
-        if (d / "cards.csv").exists():
-            c = pd.read_csv(d / "cards.csv", encoding="utf-8", keep_default_na=False)
-            log.info(f"phase-2 cards: {d / 'cards.csv'} ({len(c)} cards)")
-            return c
-    raise FileNotFoundError("phase-2 cards.csv not found: attach the phase-2 notebook output (Add Input -> Notebook "
-                            "Output -> phase2_detection) or set data.phase2_cards")
+    found = sorted(INPUT_DIR.rglob("cards.csv"), key=lambda p: ("phase2_detection" not in p.as_posix(), len(p.parts)))
+    if found:
+        return read(found[0])
+    for z in sorted(INPUT_DIR.rglob("*.zip"), key=lambda p: "phase2" not in p.name):
+        try:
+            with zipfile.ZipFile(z) as zf:
+                names = [n for n in zf.namelist() if n.endswith("/cards.csv") or n == "cards.csv"]
+                names.sort(key=lambda n: "phase2_detection/parts/" not in n)
+                if names:
+                    dest = ensure(OUTPUT_DIR / "phase4_factcheck" / "inputs") / "cards.csv"
+                    dest.write_bytes(zf.read(names[0]))
+                    log.info(f"phase-2 cards extracted from {z}!{names[0]}")
+                    return read(dest)
+        except (zipfile.BadZipFile, OSError) as e:
+            log.info(f"skip {z}: {e}")
+    local = OUTPUT_DIR / "phase2_detection" / "parts" / "cards.csv"
+    if local.exists():
+        return read(local)
+    attached = sorted(p.name for p in INPUT_DIR.iterdir()) if INPUT_DIR.is_dir() else []
+    raise FileNotFoundError(
+        f"phase-2 cards.csv not found (no cards.csv and no zip containing one under {INPUT_DIR}; attached inputs: "
+        f"{attached}). Attach the phase-2 notebook output (Add Input -> Your Work -> the phase-2 notebook) or a "
+        "dataset with cards.csv, or set data.phase2_cards to the file.")
 
 
 def _parallel(ctx: Phase4, items: list, work, n_dev: int | None = None) -> None:
